@@ -2319,14 +2319,137 @@ static int like_escape(const char *s, char *out, int cap){
     }
     out[j]=0; return 1;
 }
-typedef struct { sqlite3_stmt *exact; sqlite3_stmt *like; } song_res_st;
+#define M3U_SFX_MAX_ROWS   40000
+#define M3U_SFX_MAX_KEY    700
+#define M3U_SFX_MAX_SLOTS  (1u << 17)
+#define M3U_SFX_MAX_POOL   (4u << 20)
+typedef struct {
+    uint32_t key_off;
+    uint32_t path_off;
+    uint32_t count;
+} m3u_sfx_slot_t;
+typedef struct {
+    m3u_sfx_slot_t *slot;
+    uint32_t cap, used;
+    char *pool;
+    size_t pool_len, pool_cap;
+} m3u_sfx_idx_t;
+static uint32_t m3u_sfx_hash(const char *s){
+    uint32_t h = 2166136261u;
+    for(; *s; s++){
+        unsigned char c = (unsigned char)*s;
+        if(c >= 'A' && c <= 'Z') c = (unsigned char)(c + ('a' - 'A'));
+        h = (h ^ c) * 16777619u;
+    }
+    return h;
+}
+static int m3u_sfx_eq_ci(const char *a, const char *b){
+    for(;; a++, b++){
+        unsigned char ca = (unsigned char)*a, cb = (unsigned char)*b;
+        if(ca >= 'A' && ca <= 'Z') ca = (unsigned char)(ca + ('a' - 'A'));
+        if(cb >= 'A' && cb <= 'Z') cb = (unsigned char)(cb + ('a' - 'A'));
+        if(ca != cb) return 0;
+        if(!ca) return 1;
+    }
+}
+static void m3u_sfx_free(m3u_sfx_idx_t *ix){
+    free(ix->slot);
+    free(ix->pool);
+    memset(ix, 0, sizeof *ix);
+}
+static int m3u_sfx_rehash(m3u_sfx_idx_t *ix, uint32_t cap){
+    m3u_sfx_slot_t *ns = calloc(cap, sizeof *ns);
+    if(!ns) return 0;
+    for(uint32_t i = 0; i < ix->cap; i++) if(ix->slot[i].key_off){
+        uint32_t h = m3u_sfx_hash(ix->pool + ix->slot[i].key_off) & (cap - 1);
+        while(ns[h].key_off) h = (h + 1) & (cap - 1);
+        ns[h] = ix->slot[i];
+    }
+    free(ix->slot);
+    ix->slot = ns;
+    ix->cap = cap;
+    return 1;
+}
+static int m3u_sfx_pool_put(m3u_sfx_idx_t *ix, const char *p, size_t n, uint32_t *off){
+    if(ix->pool_len + n + 1 > M3U_SFX_MAX_POOL) return 0;
+    if(ix->pool_len + n + 1 > ix->pool_cap){
+        size_t nc = ix->pool_cap ? ix->pool_cap * 2 : 8192;
+        while(nc < ix->pool_len + n + 1) nc *= 2;
+        char *np = realloc(ix->pool, nc);
+        if(!np) return 0;
+        ix->pool = np;
+        ix->pool_cap = nc;
+    }
+    *off = (uint32_t)ix->pool_len;
+    memcpy(ix->pool + ix->pool_len, p, n);
+    ix->pool[ix->pool_len + n] = 0;
+    ix->pool_len += n + 1;
+    return 1;
+}
+static int m3u_sfx_insert(m3u_sfx_idx_t *ix, uint32_t key_off, uint32_t path_off){
+    if(!ix->cap && !m3u_sfx_rehash(ix, 256)) return 0;
+    if((ix->used + 1) * 4 >= ix->cap * 3){
+        if(ix->cap >= M3U_SFX_MAX_SLOTS) return 0;
+        if(!m3u_sfx_rehash(ix, ix->cap * 2)) return 0;
+    }
+    const char *key = ix->pool + key_off;
+    uint32_t h = m3u_sfx_hash(key) & (ix->cap - 1);
+    while(ix->slot[h].key_off){
+        if(m3u_sfx_eq_ci(ix->pool + ix->slot[h].key_off, key)){ ix->slot[h].count++; return 1; }
+        h = (h + 1) & (ix->cap - 1);
+    }
+    ix->slot[h].key_off = key_off;
+    ix->slot[h].path_off = path_off;
+    ix->slot[h].count = 1;
+    ix->used++;
+    return 1;
+}
+static int m3u_sfx_build(sqlite3 *d, m3u_sfx_idx_t *ix){
+    memset(ix, 0, sizeof *ix);
+    sqlite3_stmt *st = NULL;
+    if(sqlite3_prepare_v2(d, "SELECT PATH FROM SONG;", -1, &st, NULL) != SQLITE_OK) return 0;
+    int ok = 1, rows = 0, rc = SQLITE_DONE;
+    while(ok && (rc = sqlite3_step(st)) == SQLITE_ROW){
+        const char *p = (const char *)sqlite3_column_text(st, 0);
+        if(!p || !p[0]) continue;
+        if(++rows > M3U_SFX_MAX_ROWS){ ok = 0; break; }
+        size_t len = strlen(p);
+        uint32_t path_off = 0;
+        if(!m3u_sfx_pool_put(ix, p, len, &path_off)){ ok = 0; break; }
+        for(size_t i = 0; i < len && ok; i++){
+            if(p[i] != '/') continue;
+            size_t sl = len - i - 1;
+            if(!sl || sl > M3U_SFX_MAX_KEY) continue;
+            if(!m3u_sfx_insert(ix, path_off + (uint32_t)(i + 1), path_off)) ok = 0;
+        }
+    }
+    if(ok && rc != SQLITE_DONE) ok = 0;
+    sqlite3_finalize(st);
+    if(!ok){ m3u_sfx_free(ix); return 0; }
+    return 1;
+}
+static const char *m3u_sfx_find(const m3u_sfx_idx_t *ix, const char *s){
+    if(!ix || !ix->cap || !s || !s[0]) return NULL;
+    size_t n = strlen(s);
+    if(n > M3U_SFX_MAX_KEY) return NULL;
+    uint32_t h = m3u_sfx_hash(s) & (ix->cap - 1);
+    for(uint32_t probes = 0; probes < ix->cap; probes++){
+        const m3u_sfx_slot_t *sl = &ix->slot[h];
+        if(!sl->key_off) return NULL;
+        if(m3u_sfx_eq_ci(ix->pool + sl->key_off, s))
+            return sl->count == 1 ? ix->pool + sl->path_off : NULL;
+        h = (h + 1) & (ix->cap - 1);
+    }
+    return NULL;
+}
+typedef struct { sqlite3_stmt *exact; sqlite3_stmt *like; const m3u_sfx_idx_t *sfx; } song_res_st;
 static void song_res_close(song_res_st *r){
     if(r->exact) sqlite3_finalize(r->exact);
     if(r->like) sqlite3_finalize(r->like);
     r->exact = NULL; r->like = NULL;
 }
 static int song_res_open(sqlite3 *d, song_res_st *r){
-    r->exact = NULL; r->like = NULL;
+    r->exact = NULL; r->like = NULL; r->sfx = NULL;
     if(sqlite3_prepare_v2(d, "SELECT PATH FROM SONG WHERE PATH=? LIMIT 1;", -1, &r->exact, NULL) != SQLITE_OK ||
        sqlite3_prepare_v2(d, "SELECT PATH FROM SONG WHERE PATH LIKE ?1 ESCAPE '\\' LIMIT 2;", -1, &r->like, NULL) != SQLITE_OK){
         song_res_close(r); return 0;
@@ -2352,6 +2475,18 @@ static int resolve_like(sqlite3_stmt *st, const char *like, char *out, int cap, 
     if(rr != SQLITE_OK){ if(herr)*herr=1; if(cap>0) out[0]=0; return 0; }
     return 1;
 }
+static int resolve_suffix(song_res_st *rs, const char *rel, char *out, int cap, int *herr){
+    if(rs->sfx){
+        const char *p = m3u_sfx_find(rs->sfx, rel);
+        if(!p || strlen(p) >= (size_t)cap) return 0;
+        snprintf(out, cap, "%s", p);
+        return 1;
+    }
+    char esc[600], like[608];
+    if(!like_escape(rel, esc, sizeof esc)) return 0;
+    snprintf(like, sizeof like, "%%/%s", esc);
+    return resolve_like(rs->like, like, out, cap, herr);
+}
 static int song_resolve(song_res_st *rs, const char *entry, char *out, int cap, int *herr){
     sqlite3_stmt *st = rs->exact;
     sqlite3_reset(st);
@@ -2368,18 +2503,11 @@ static int song_resolve(song_res_st *rs, const char *entry, char *out, int cap, 
     if(herr && *herr) return 0;
     const char *rel = entry; while(rel[0]=='/' || (rel[0]=='.' && rel[1]=='/')) rel += (rel[0]=='/')?1:2;
     if(!rel[0]) return 0;
-    char esc[600], like[608];
-    if(strchr(rel, '/') && like_escape(rel, esc, sizeof esc)){
-        snprintf(like, sizeof like, "%%/%s", esc);
-        if(resolve_like(rs->like, like, out, cap, herr)) return 1;
-        if(herr && *herr) return 0;
-    }
+    if(strchr(rel, '/') && resolve_suffix(rs, rel, out, cap, herr)) return 1;
+    if(herr && *herr) return 0;
     const char *base = strrchr(rel, '/'); base = base ? base+1 : rel;
     if(!base[0]) return 0;
-    if(like_escape(base, esc, sizeof esc)){
-        snprintf(like, sizeof like, "%%/%s", esc);
-        if(resolve_like(rs->like, like, out, cap, herr)) return 1;
-    }
+    if(resolve_suffix(rs, base, out, cap, herr)) return 1;
     if(!(herr && *herr))
         fprintf(stderr,"m3u resolve: '%s' unresolved (no match, ambiguous, or too long)\n", entry);
     return 0;
@@ -2522,6 +2650,9 @@ static int import_m3u_file(const char *m3u_path){
     }
     song_res_st rs;
     if(!song_res_open(d, &rs)){ sp_abort(d, "m3uimport", owns_txn); free(buf); return 0; }
+    m3u_sfx_idx_t sfx;
+    int have_sfx = m3u_sfx_build(d, &sfx);
+    if(have_sfx) rs.sfx = &sfx;
     long pid = 0; int added = 0; int db_err = 0;
     int pend_track = 0, has_pend = 0;
     const char *cur = buf, *bend = buf + blen;
@@ -2560,6 +2691,7 @@ static int import_m3u_file(const char *m3u_path){
         if(aerr){ db_err = 1; break; }
     }
     song_res_close(&rs);
+    if(have_sfx) m3u_sfx_free(&sfx);
     free(buf);
     if(pid && added > 0 && !db_err){
         for(int i = 0; i < nclash; i++)

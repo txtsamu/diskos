@@ -175,6 +175,14 @@ scanner_test_OBJS := sqlite3_host.o
 scanner_test_FLAGS := -pthread
 scanner_test_PRE := mkdir -p $(TMP)/scanner_test/sdcard
 
+TESTS += m3u_test
+m3u_test_SRCS := m3u_test.c
+m3u_test_DEPS := ../musicdb.c ../musicdb.h ../sysconfig.h ../sdio.h
+m3u_test_DEFS := -D_GNU_SOURCE -DMDB_TEST_DIR='"$(TMPABS)/m3u_test"' -DMDB_TEST_DB='"$(TMPABS)/m3u_test/song.db"'
+m3u_test_OBJS := sqlite3_host.o
+m3u_test_FLAGS := -pthread
+m3u_test_PRE := mkdir -p $(TMP)/m3u_test
+
 TESTS += session_test
 session_test_SRCS := ../session.c ../outroute.c ../outseq.c ../playreq.c ../playerset.c session_test.c
 session_test_DEPS := ../session.h ../outroute.h ../outseq.h ../playreq.h
