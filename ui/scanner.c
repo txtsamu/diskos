@@ -30,6 +30,8 @@
 #ifndef SCAN_ROOT
 #define SCAN_ROOT "/tmp/sdcard"
 #endif
+#define SCAN_ROOT_PFX SCAN_ROOT "/"
+#define SCAN_ROOT_END SCAN_ROOT "0"
 #define MAXPATH   1024
 #define TAGLEN    256
 
@@ -1361,7 +1363,7 @@ static void cue_finish(void){
     g_cue_up = g_cue_in = g_cue_seen = NULL;
     if(g_scan_err || g_prune_blocked) return;
     sqlite3_stmt *q = NULL;
-    if(sqlite3_prepare_v2(g_db, "SELECT PATH FROM DISKOS_CUE_FILES WHERE PATH LIKE '" SCAN_ROOT "/%' "
+    if(sqlite3_prepare_v2(g_db, "SELECT PATH FROM DISKOS_CUE_FILES WHERE PATH >= '" SCAN_ROOT_PFX "' AND PATH < '" SCAN_ROOT_END "' "
                                 "AND PATH NOT IN (SELECT PATH FROM cue_claimed) AND PATH NOT IN (SELECT PATH FROM unreadable) LIMIT 4096;", -1, &q, NULL) != SQLITE_OK){
         g_scan_err = 1; return;
     }
@@ -1659,7 +1661,9 @@ static int scan_root_ready(void){
     char parent[MAXPATH];
     if(snprintf(parent,sizeof parent,"%s/..",SCAN_ROOT) >= (int)sizeof parent) return 0;
     if(stat(parent, &sparent)!=0) return 0;
+#ifndef SCANNER_TEST_ROOT
     if(sroot.st_dev == sparent.st_dev) return 0;
+#endif
     DIR *d=opendir(SCAN_ROOT); if(!d) return 0; closedir(d);
     return 1;
 }
@@ -1695,6 +1699,7 @@ static void *scan_thread(void *arg){
     }
     if(sqlite3_open_v2(DB_PATH,&g_db,SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE|SQLITE_OPEN_FULLMUTEX,NULL)==SQLITE_OK){
         sqlite3_busy_handler(g_db, scan_busy, NULL);
+        sqlite3_exec(g_db, "PRAGMA case_sensitive_like=ON;", 0, 0, 0);
         int schema_txn = (sqlite3_exec(g_db,"BEGIN IMMEDIATE;",0,0,0)==SQLITE_OK);
         if(!schema_txn) g_scan_err = 1;
         if(schema_txn){
@@ -1742,13 +1747,13 @@ static void *scan_thread(void *arg){
                         found, g_skipped, g_scan_err);
                 if(found > 0 && !g_scan_err && !atomic_load(&g_abort) && scan_root_ready()){
                     static const char *DEL_ABSENT =
-                        "DELETE FROM SONG WHERE (PATH LIKE '%.mp3' OR PATH LIKE '%.flac'"
-                        " OR PATH LIKE '%.wav' OR PATH LIKE '%.m4a' OR PATH LIKE '%.m4b'"
-                        " OR PATH LIKE '%.aac' OR PATH LIKE '%.ogg' OR PATH LIKE '%.ape'"
-                        " OR PATH LIKE '%.aif' OR PATH LIKE '%.aiff' OR PATH LIKE '%.wma'"
-                        " OR PATH LIKE '%.dsf' OR PATH LIKE '%.dff' OR PATH LIKE '%.dts' OR PATH LIKE '%.iso'"
-                        " OR PATH LIKE '%.opus' OR PATH LIKE '%.oga')"
-                        " AND PATH LIKE '" SCAN_ROOT "/%' "
+                        "DELETE FROM SONG WHERE (lower(PATH) LIKE '%.mp3' OR lower(PATH) LIKE '%.flac'"
+                        " OR lower(PATH) LIKE '%.wav' OR lower(PATH) LIKE '%.m4a' OR lower(PATH) LIKE '%.m4b'"
+                        " OR lower(PATH) LIKE '%.aac' OR lower(PATH) LIKE '%.ogg' OR lower(PATH) LIKE '%.ape'"
+                        " OR lower(PATH) LIKE '%.aif' OR lower(PATH) LIKE '%.aiff' OR lower(PATH) LIKE '%.wma'"
+                        " OR lower(PATH) LIKE '%.dsf' OR lower(PATH) LIKE '%.dff' OR lower(PATH) LIKE '%.dts' OR lower(PATH) LIKE '%.iso'"
+                        " OR lower(PATH) LIKE '%.opus' OR lower(PATH) LIKE '%.oga')"
+                        " AND PATH >= '" SCAN_ROOT_PFX "' AND PATH < '" SCAN_ROOT_END "' "
                         "AND PATH NOT IN (SELECT PATH FROM seen);";
                     int prune_txn = (sqlite3_exec(g_db,"BEGIN IMMEDIATE;",0,0,0)==SQLITE_OK);
                     int del_ok = 0;
@@ -1759,7 +1764,7 @@ static void *scan_thread(void *arg){
                         int r = sqlite3_exec(g_db,
                             "INSERT INTO BOOKS(PATH,NAME,TITLE,ARTIST,ALBUM,GENRE,DURATION,ADD_TIME) "
                             "SELECT PATH,NAME,TITLE,ARTIST,ALBUM,GENRE,DURATION,ADD_TIME FROM SONG "
-                            "WHERE PATH LIKE '%.m4b' AND PATH IN (SELECT PATH FROM seen) "
+                            "WHERE lower(PATH) LIKE '%.m4b' AND PATH IN (SELECT PATH FROM seen) "
                             "AND COALESCE(IS_CUE,0)=0 AND COALESCE(IS_ISO,0)=0 "
                             "ON CONFLICT(PATH) DO UPDATE SET "
                             "NAME=excluded.NAME,TITLE=excluded.TITLE,ARTIST=excluded.ARTIST,"
@@ -1771,11 +1776,11 @@ static void *scan_thread(void *arg){
                             "WHERE PATH IN (SELECT PATH FROM book_dur_ok) AND EXISTS (SELECT 1 FROM SONG S WHERE "
                             "S.PATH=BOOKS.PATH AND COALESCE(S.IS_CUE,0)=0 AND COALESCE(S.IS_ISO,0)=0);",0,0,0)==SQLITE_OK
                           && sqlite3_exec(g_db,
-                            "DELETE FROM SONG WHERE PATH LIKE '%.m4b' AND PATH IN (SELECT PATH FROM seen) "
+                            "DELETE FROM SONG WHERE lower(PATH) LIKE '%.m4b' AND PATH IN (SELECT PATH FROM seen) "
                             "AND COALESCE(IS_CUE,0)=0 AND COALESCE(IS_ISO,0)=0;",0,0,0)==SQLITE_OK;
                         if(r && !g_prune_blocked)
                             r = sqlite3_exec(g_db,
-                                "DELETE FROM BOOKS WHERE PATH LIKE '" SCAN_ROOT "/%' AND PATH NOT IN (SELECT PATH FROM seen);",0,0,0)==SQLITE_OK;
+                                "DELETE FROM BOOKS WHERE PATH >= '" SCAN_ROOT_PFX "' AND PATH < '" SCAN_ROOT_END "' AND PATH NOT IN (SELECT PATH FROM seen);",0,0,0)==SQLITE_OK;
                         if(!r) del_ok = 0;
                     }
                     int go = 0;

@@ -25,7 +25,7 @@
 #define SD_PHASE_MS 20000
 #define SD_GATE_POLLS 60
 
-typedef enum { SD_LOCAL, SD_DRAIN, SD_WAIT_HOST, SD_HOST, SD_WAIT_LOCAL, SD_UNKNOWN } sd_phase_t;
+typedef enum { SD_LOCAL, SD_MOUNTING, SD_DRAIN, SD_WAIT_HOST, SD_HOST, SD_WAIT_LOCAL, SD_UNKNOWN } sd_phase_t;
 
 static const struct sd_env *SDE;
 void sd_set_env(const struct sd_env *env){ SDE = env; }
@@ -186,7 +186,7 @@ int sd_local_playback_allowed(void){
 }
 int sd_switch_failed(void){ return g_sd_phase == SD_UNKNOWN || g_sd_hold; }
 int sd_switch_pending(void){
-    return g_sd_phase == SD_DRAIN || g_sd_phase == SD_WAIT_HOST || g_sd_phase == SD_WAIT_LOCAL;
+    return g_sd_phase == SD_MOUNTING || g_sd_phase == SD_DRAIN || g_sd_phase == SD_WAIT_HOST || g_sd_phase == SD_WAIT_LOCAL;
 }
 const char *sd_switch_refusal(void){
     if(sd_switch_pending()) return "Storage is switching";
@@ -199,9 +199,23 @@ void sd_restart_deadline(void){ if(sd_switch_pending()) g_sd_deadline = sd_now()
 
 int sd_coldplug_begin(void){
     pthread_mutex_lock(&g_sd_mode_mu);
-    return sd_writable();
+    int w = sd_writable();
+    if(w){
+        pthread_mutex_lock(&g_mu);
+        if(g_sd_phase == SD_LOCAL) g_sd_phase = SD_MOUNTING;
+        else w = 0;
+        pthread_mutex_unlock(&g_mu);
+    }
+    pthread_mutex_unlock(&g_sd_mode_mu);
+    return w;
 }
-void sd_coldplug_end(void){ pthread_mutex_unlock(&g_sd_mode_mu); }
+void sd_coldplug_end(void){
+    pthread_mutex_lock(&g_sd_mode_mu);
+    pthread_mutex_lock(&g_mu);
+    if(g_sd_phase == SD_MOUNTING) g_sd_phase = SD_LOCAL;
+    pthread_mutex_unlock(&g_mu);
+    pthread_mutex_unlock(&g_sd_mode_mu);
+}
 
 static int storage_mark(char phase, int mode){
     char tmp[] = SD_EXPORT_MARKER ".XXXXXX";
@@ -226,6 +240,7 @@ int sd_export_begin(void){
     struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
     ts.tv_nsec += 200000000L; if(ts.tv_nsec >= 1000000000L){ ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
     if(pthread_mutex_timedlock(&g_sd_mode_mu, &ts) != 0){ SDE->toast("SD card is busy - try again"); return -1; }
+    if(g_sd_phase == SD_MOUNTING){ pthread_mutex_unlock(&g_sd_mode_mu); SDE->toast("SD card is busy - try again"); return -1; }
     if(!storage_mark('D', 3)){ pthread_mutex_unlock(&g_sd_mode_mu); SDE->toast("Couldn't prepare USB storage"); return -1; }
     card_close(); session_set_source_mode(3);
     g_sd_phase = SD_DRAIN; g_sd_deadline = sd_now() + SD_PHASE_MS;

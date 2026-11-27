@@ -273,14 +273,24 @@ static void *export_thread(void *a){
 static void coldplug_and_export_exclude_each_other(void){
     open_card();
     assert(sd_coldplug_begin() == 1);
+    assert(sd_switch_pending() && !sd_local_playback_allowed() && sd_writable());
     struct export_try t = { 99 };
     pthread_t th; pthread_create(&th, NULL, export_thread, &t); pthread_join(th, NULL);
-    assert(t.rc < 0 && toasted("SD card is busy - try again") && !sd_switch_pending() && sd_writable());
+    assert(t.rc < 0 && toasted("SD card is busy - try again") && sd_switch_pending());
     sd_coldplug_end();
+    assert(!sd_switch_pending() && sd_local_playback_allowed());
     pthread_create(&th, NULL, export_thread, &t); pthread_join(th, NULL);
     assert(t.rc == 0 && sd_switch_pending());
     assert(sd_coldplug_begin() == 0);
     sd_coldplug_end();
+}
+static void mounting_reports_switch_pending(void){
+    open_card();
+    assert(sd_coldplug_begin() == 1);
+    assert(!strcmp(sd_switch_refusal(), "Storage is switching"));
+    assert(sd_export_begin() < 0 && toasted("SD card is busy - try again"));
+    sd_coldplug_end();
+    assert(!sd_switch_pending() && !sd_switch_refusal());
 }
 static void coldplug_sees_a_revoked_card_as_not_writable(void){
     open_card();
@@ -316,6 +326,7 @@ int main(void){
     S(leaving_the_host_waits_for_the_local_mount);
     S(markers_restore_the_phase_after_a_restart);
     S(coldplug_and_export_exclude_each_other);
+    S(mounting_reports_switch_pending);
     S(coldplug_sees_a_revoked_card_as_not_writable);
     puts("sdio_test: ok");
     return 0;

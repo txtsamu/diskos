@@ -167,6 +167,14 @@ sdio_test_DEPS := ../sdio.h ../session.h ../outseq.h
 sdio_test_DEFS := -D_GNU_SOURCE -DSD_EXPORT_MARKER='"$(TMP)/sdio_test/sdio_handoff"' -DSD_IO_FAULT_MARKER='"$(TMP)/sdio_test/sdio_fault"'
 sdio_test_FLAGS := -pthread
 
+TESTS += scanner_test
+scanner_test_SRCS := ../scanner.c scanner_test.c
+scanner_test_DEPS := ../scanner.h ../musicdb.h
+scanner_test_DEFS := -D_GNU_SOURCE -DSCANNER_TEST_ROOT -DSCAN_ROOT='"$(TMPABS)/scanner_test/sdcard"' -DDB_PATH='"$(TMPABS)/scanner_test/song.db"'
+scanner_test_OBJS := sqlite3_host.o
+scanner_test_FLAGS := -pthread
+scanner_test_PRE := mkdir -p $(TMP)/scanner_test/sdcard
+
 TESTS += session_test
 session_test_SRCS := ../session.c ../outroute.c ../outseq.c ../playreq.c ../playerset.c session_test.c
 session_test_DEPS := ../session.h ../outroute.h ../outseq.h ../playreq.h
