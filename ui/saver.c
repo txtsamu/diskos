@@ -258,8 +258,8 @@ static void set_hand(lv_obj_t *ln, lv_point_precise_t *pts, double deg, int len)
     double r = deg * 3.14159265 / 180.0;
     int y = analog_y();
     pts[0].x = CX; pts[0].y = y;
-    pts[1].x = (lv_value_precise_t)(CX + len * sin(r));
-    pts[1].y = (lv_value_precise_t)(y - len * cos(r));
+    pts[1].x = (lv_value_precise_t)lround(CX + len * sin(r));
+    pts[1].y = (lv_value_precise_t)lround(y - len * cos(r));
     lv_line_set_points(ln, pts, 2);
     lv_obj_invalidate(ln);
 }
@@ -444,7 +444,7 @@ void saver_create(lv_obj_t *root)
         lv_obj_set_style_bg_opa(d, LV_OPA_COVER, 0);
         double r = i * 30 * 3.14159265 / 180.0;
         int radius = stone_saver() || zine_saver() ? 99 : default_saver() || something_saver() || hifi_saver() || term_saver() || bauh_saver() || blue_saver() ? 105 : 150;
-        int x = (int)(CX + radius * sin(r)), y = (int)(analog_y() - radius * cos(r));
+        int x = (int)lround(CX + radius * sin(r)), y = (int)lround(analog_y() - radius * cos(r));
         lv_obj_set_pos(d, x - (big?4:2), y - (big?4:2));
         g_tick[i] = d;
     }

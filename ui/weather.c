@@ -58,12 +58,11 @@ static void *weather_thread(void *arg)
     char line[256] = {0};
     char cmd[320];
     if (g_loc[0])
-        snprintf(cmd, sizeof cmd, "wget -qO- -T 8 'https://wttr.in/%s?format=%%t~%%C~%%l' 2>/dev/null", g_loc);
+        snprintf(cmd, sizeof cmd, "wget -qO- -T 8 -t 1 'https://wttr.in/%s?format=%%t~%%C~%%l' 2>/dev/null", g_loc);
     else
-        snprintf(cmd, sizeof cmd, "wget -qO- -T 8 'https://wttr.in/?format=%%t~%%C~%%l' 2>/dev/null");
-    FILE *f = popen(cmd, "r");
-    if (f) { if (!fgets(line, sizeof line, f)) line[0] = 0; pclose(f); }
-    else fprintf(stderr, "weather popen failed: %s\n", strerror(errno));
+        snprintf(cmd, sizeof cmd, "wget -qO- -T 8 -t 1 'https://wttr.in/?format=%%t~%%C~%%l' 2>/dev/null");
+    int got = ui_run_cap_bounded(cmd, line, sizeof line, 12000);
+    if (got <= 0) fprintf(stderr, "weather fetch failed\n");
     if (line[0] && strchr(line, '~')) {
         char temp[32] = {0}, cond[128] = {0};
         char *t1 = strchr(line, '~');

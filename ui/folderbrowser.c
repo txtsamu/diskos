@@ -21,6 +21,7 @@
 #define FB_MAXPATH     1024
 #define FB_NAMELEN     256
 #define FB_MAX_ENTRIES 4000
+#define FB_ISO_MAX     64
 
 #define FB_K_AUDIO 0
 #define FB_K_ISO   1
@@ -81,6 +82,41 @@ static int fb_current(unsigned gen){
     return ok && sd_io_allowed();
 }
 
+static int fb_append(fb_result_t *res, const char *name, int is_dir, int kind)
+{
+    if(res->nent >= FB_MAX_ENTRIES) return 0;
+    if(res->nent >= res->cap){
+        int nc = res->cap ? res->cap * 2 : 128;
+        if(nc > FB_MAX_ENTRIES) nc = FB_MAX_ENTRIES;
+        fb_entry_t *ne = realloc(res->ent, (size_t)nc * sizeof *res->ent);
+        if(!ne) return 0;
+        res->ent = ne; res->cap = nc;
+    }
+    fb_entry_t *slot = &res->ent[res->nent];
+    snprintf(slot->name, sizeof slot->name, "%s", name);
+    slot->is_dir = is_dir;
+    slot->kind = kind;
+    res->nent++;
+    return 1;
+}
+
+static void fb_iso_flush(fb_result_t *res, char (*paths)[FB_MAXPATH], int *npaths)
+{
+    int n = *npaths;
+    *npaths = 0;
+    if(n <= 0) return;
+    unsigned char present[FB_ISO_MAX];
+    const char *list[FB_ISO_MAX];
+    memset(present, 0, (size_t)n);
+    for(int i = 0; i < n; i++) list[i] = paths[i];
+    mdb_subtrack_present(list, n, present, 1);
+    for(int i = 0; i < n; i++){
+        if(!present[i]) continue;
+        const char *slash = strrchr(paths[i], '/');
+        if(!fb_append(res, slash ? slash + 1 : paths[i], 0, FB_K_ISO)) break;
+    }
+}
+
 static void fb_scan_leased(const char *dir, fb_result_t *res){
     DIR *d = opendir(dir);
     if(!d){
@@ -90,19 +126,14 @@ static void fb_scan_leased(const char *dir, fb_result_t *res){
         }
         return;
     }
+    char (*iso)[FB_MAXPATH] = malloc((size_t)FB_ISO_MAX * sizeof *iso);
+    int niso = 0;
     struct dirent *e;
     for(int pass = 0; pass < 2; pass++){
         for(errno = 0; fb_current(res->gen) && (e = readdir(d)); errno = 0){
             const char *nm = e->d_name;
             if(nm[0] == '.' && (nm[1] == 0 || (nm[1] == '.' && nm[2] == 0))) continue;
             if(res->nent >= FB_MAX_ENTRIES) break;
-            if(res->nent >= res->cap){
-                int nc = res->cap ? res->cap * 2 : 128;
-                if(nc > FB_MAX_ENTRIES) nc = FB_MAX_ENTRIES;
-                fb_entry_t *ne = realloc(res->ent, (size_t)nc * sizeof *res->ent);
-                if(!ne) break;
-                res->ent = ne; res->cap = nc;
-            }
 
             int is_dir;
             if(e->d_type == DT_DIR)      is_dir = 1;
@@ -124,19 +155,23 @@ static void fb_scan_leased(const char *dir, fb_result_t *res){
                 else if(fb_has_ext(nm, ".iso")){
                     char ip[FB_MAXPATH];
                     int pn = snprintf(ip, sizeof ip, "%s/%s", dir, nm);
-                    if(pn <= 0 || pn >= (int)sizeof ip || mdb_subtrack_count(ip, 1) <= 0) continue;
-                    kind = FB_K_ISO;
+                    if(pn <= 0 || pn >= (int)sizeof ip) continue;
+                    if(!iso){
+                        if(mdb_subtrack_count(ip, 1) <= 0) continue;
+                        kind = FB_K_ISO;
+                    } else {
+                        if(niso == FB_ISO_MAX) fb_iso_flush(res, iso, &niso);
+                        snprintf(iso[niso++], FB_MAXPATH, "%s", ip);
+                        continue;
+                    }
                 } else continue;
             }
-
-            fb_entry_t *slot = &res->ent[res->nent];
-            snprintf(slot->name, sizeof slot->name, "%s", nm);
-            slot->is_dir = is_dir;
-            slot->kind = kind;
-            res->nent++;
+            if(!fb_append(res, nm, is_dir, kind)) break;
         }
         if(pass == 0) rewinddir(d);
     }
+    if(fb_current(res->gen)) fb_iso_flush(res, iso, &niso);
+    free(iso);
     closedir(d);
     res->opened = 1;
     if(res->nent == 0 && fb_current(res->gen)){

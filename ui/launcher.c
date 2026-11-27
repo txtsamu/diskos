@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -55,6 +56,12 @@ static void launch_status_publish(int guard, int local){
     close(fd);
     if(!ok || rename(tmp, LAUNCH_STATUS_PATH) != 0) unlink(tmp);
 }
+static _Atomic long g_pinned_pid;
+static int pinned_pid_matches(long pid){
+    long expected = 0;
+    if(atomic_compare_exchange_strong(&g_pinned_pid, &expected, pid)) return 1;
+    return expected == pid;
+}
 int launch_status_get(void){
     int fd = open(LAUNCH_STATUS_PATH, O_RDONLY|O_CLOEXEC);
     if(fd < 0) return -1;
@@ -82,9 +89,7 @@ int launch_status_get(void){
       const char *rp = strrchr(sb, ')');
       if(!rp || !rp[1] || !rp[2]) return -1;
       if(rp[2] == 'Z' || rp[2] == 'X') return -1;        }
-    { static long pinned = 0;
-      if(pinned == 0) pinned = pid;
-      else if(pinned != pid) return -1; }
+    if(!pinned_pid_matches(pid)) return -1;
     return (guard == 1 && local == 1) ? 1 : 0;
 }
 static void boot_note(const char *msg){
@@ -101,7 +106,8 @@ int player_local_mode_confirmed(void){
     return !g_env->sd_exported_to_host();
 }
 void exec_stock_player(void){
-    bootlog_event("launcher: exec stock player");
+    static const char note[] = "launcher: exec stock player\n";
+    bootlog_signal_note(note, (int)(sizeof note - 1));
     if(g_env && g_env->kill_bounded) g_env->kill_bounded();
     handoff_signal_reset();
     handoff_exec("/usr/bin/mq_player", "mq_player");

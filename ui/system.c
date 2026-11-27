@@ -14,6 +14,8 @@
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/wait.h>
+#include <poll.h>
+#include <time.h>
 
 const sys_paths_t SYS_DEV_PATHS = {
     "/etc/product_version/version.in", "/sys/class/net/wlan0/address", "/sys/class/bluetooth/hci0/address",
@@ -216,6 +218,12 @@ int sys_parse_tag(const char *json, char *out, size_t n){
     return 0;
 }
 #define FETCH_CAP (96 * 1024)
+#define SYS_FETCH_MS 20000
+static long long sys_mono_ms(void){
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
 int sys_fetch_latest(char *tag, size_t n){
     int pfd[2];
     if(pipe(pfd) != 0) return -1;
@@ -225,13 +233,22 @@ int sys_fetch_latest(char *tag, size_t n){
         setsid(); dup2(pfd[1], 1);
         int nul = open("/dev/null", O_WRONLY); if(nul >= 0) dup2(nul, 2);
         close(pfd[0]); close(pfd[1]);
-        execlp("wget", "wget", "-qO-", "-T", "12", SYS_GITHUB_LATEST, (char *)NULL);
+        execlp("wget", "wget", "-qO-", "-T", "12", "-t", "1", SYS_GITHUB_LATEST, (char *)NULL);
         _exit(127);
     }
     close(pfd[1]);
     char *buf = malloc(FETCH_CAP + 1);
     size_t got = 0;
+    long long deadline = sys_mono_ms() + SYS_FETCH_MS;
+    int timed_out = 0;
     while(buf && got < FETCH_CAP){
+        long long left = deadline - sys_mono_ms();
+        if(left <= 0){ timed_out = 1; break; }
+        struct pollfd pf = { pfd[0], POLLIN, 0 };
+        int pr = poll(&pf, 1, left > 1000 ? 1000 : (int)left);
+        if(pr < 0 && errno == EINTR) continue;
+        if(pr == 0) continue;
+        if(pr < 0) break;
         ssize_t r = read(pfd[0], buf + got, FETCH_CAP - got);
         if(r < 0 && errno == EINTR) continue;
         if(r <= 0) break;
@@ -239,7 +256,7 @@ int sys_fetch_latest(char *tag, size_t n){
     }
     int capped = (got >= FETCH_CAP);
     close(pfd[0]);
-    if(capped) kill(p, SIGKILL);
+    if(capped || timed_out){ kill(-p, SIGKILL); kill(p, SIGKILL); }
     int st = 0, waited = 0;
     while(!waited){ if(waitpid(p, &st, 0) >= 0) waited = 1; else if(errno != EINTR) break; }
     int rc = -1;

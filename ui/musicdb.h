@@ -36,6 +36,7 @@ int mdb_load_failed(void);
 int               mdb_song_count(void);
 const mdb_song_t *mdb_song(int i);
 int               mdb_song_path(int id, char *out, int cap);
+int               mdb_song_paths(const int *ids, int n, char *out, int stride, int cap);
 int               mdb_song_id_by_path(const char *path);
 int               mdb_song_album(int id, char *out, int cap);
 int               mdb_song_meta_by_path(const char *path, char *album, int acap, char *artist, int arcap);
@@ -70,6 +71,7 @@ int  mdb_plan_materialize(mdb_plan_t *plan);
 int  mdb_plan_pos(const mdb_plan_t *plan, int song_id);
 void mdb_plan_free(mdb_plan_t *plan);
 int  mdb_subtrack_count(const char *path, int iso_only);
+int  mdb_subtrack_present(const char *const *paths, int npaths, unsigned char *present, int iso_only);
 int  mdb_subtrack_plan(const char *const *paths, int npaths, mdb_plan_t *plan);
 
 typedef struct {

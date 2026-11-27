@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Copyright (C) 2026 diskOS contributors */
 #include "config.h"
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -28,6 +29,9 @@ typedef struct { char k[KLEN]; char v[VLEN]; } cfg_entry_t;
 static cfg_entry_t g_cfg[CFG_MAX];
 static int g_n = 0;
 static int g_loaded = 0;
+
+static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
+static _Thread_local char g_str_ret[VLEN];
 
 static int g_save_err = 0;
 static int g_renamed = 0;
@@ -65,7 +69,12 @@ static int rewrite(void){
     return 0;
 }
 
-int cfg_take_save_error(void){ int e = g_save_err; g_save_err = 0; return e; }
+int cfg_take_save_error(void){
+    pthread_mutex_lock(&g_mu);
+    int e = g_save_err; g_save_err = 0;
+    pthread_mutex_unlock(&g_mu);
+    return e;
+}
 
 static int put(const char *key, const char *val){
     if(strlen(key) >= KLEN || strlen(val) >= VLEN){ if(g_txn) g_txn_err = 1; return -1; }
@@ -101,8 +110,7 @@ static int cfg_parse_stream(FILE *f){
     return failed ? -1 : 0;
 }
 
-void cfg_load(void){
-    if(g_loaded) return;
+static void cfg_load_file(void){
     g_loaded = 1;
     FILE *f = fopen(CFG_PATH, "r");
     if(f){
@@ -138,79 +146,136 @@ void cfg_load(void){
     }
 }
 
+void cfg_load(void){
+    pthread_mutex_lock(&g_mu);
+    if(!g_loaded) cfg_load_file();
+    pthread_mutex_unlock(&g_mu);
+}
+
 int cfg_get_int(const char *key, int def){
+    pthread_mutex_lock(&g_mu);
     cfg_entry_t *e = find(key);
-    return e ? atoi(e->v) : def;
+    int v = e ? atoi(e->v) : def;
+    pthread_mutex_unlock(&g_mu);
+    return v;
 }
 
 int cfg_set_int(const char *key, int v){
-    if(g_load_failed){ g_save_err = 1; return -1; }
-    cfg_entry_t *e = find(key);
-    if(e && atoi(e->v) == v && !g_dirty) return 0;
-    char b[16]; snprintf(b,sizeof(b),"%d",v);
-    if(put(key, b) < 0){ g_save_err = 1; return -1; }
-    return rewrite();
+    pthread_mutex_lock(&g_mu);
+    int rc;
+    if(g_load_failed){ g_save_err = 1; rc = -1; }
+    else {
+        cfg_entry_t *e = find(key);
+        if(e && atoi(e->v) == v && !g_dirty) rc = 0;
+        else {
+            char b[16]; snprintf(b,sizeof(b),"%d",v);
+            if(put(key, b) < 0){ g_save_err = 1; rc = -1; }
+            else rc = rewrite();
+        }
+    }
+    pthread_mutex_unlock(&g_mu);
+    return rc;
 }
 int cfg_set_int_deferred(const char *key, int v){
-    if(g_load_failed){ g_save_err = 1; return -1; }
-    cfg_entry_t *e = find(key);
-    if(e && atoi(e->v) == v) return 0;
-    char b[16]; snprintf(b,sizeof(b),"%d",v);
-    if(put(key, b) < 0){ g_save_err = 1; return -1; }
-    return 0;
+    pthread_mutex_lock(&g_mu);
+    int rc;
+    if(g_load_failed){ g_save_err = 1; rc = -1; }
+    else {
+        cfg_entry_t *e = find(key);
+        if(e && atoi(e->v) == v) rc = 0;
+        else {
+            char b[16]; snprintf(b,sizeof(b),"%d",v);
+            if(put(key, b) < 0){ g_save_err = 1; rc = -1; }
+            else rc = 0;
+        }
+    }
+    pthread_mutex_unlock(&g_mu);
+    return rc;
 }
-int cfg_flush(void){ return rewrite(); }
+int cfg_flush(void){
+    pthread_mutex_lock(&g_mu);
+    int rc = rewrite();
+    pthread_mutex_unlock(&g_mu);
+    return rc;
+}
 
 void cfg_begin(void){
-    if(g_load_failed){ g_save_err = 1; return; }
-    if(g_n > 0) memcpy(g_snap, g_cfg, (size_t)g_n * sizeof g_cfg[0]);
-    g_snap_n = g_n; g_snap_dirty = g_dirty; g_txn = 1; g_txn_err = 0;
+    pthread_mutex_lock(&g_mu);
+    if(g_load_failed){ g_save_err = 1; }
+    else {
+        if(g_n > 0) memcpy(g_snap, g_cfg, (size_t)g_n * sizeof g_cfg[0]);
+        g_snap_n = g_n; g_snap_dirty = g_dirty; g_txn = 1; g_txn_err = 0;
+    }
+    pthread_mutex_unlock(&g_mu);
 }
 int cfg_commit(void){
-    if(!g_txn) return cfg_flush();
-    g_txn = 0;
-    if(g_txn_err){
-        if(g_snap_n > 0) memcpy(g_cfg, g_snap, (size_t)g_snap_n * sizeof g_cfg[0]);
-        g_n = g_snap_n; g_dirty = g_snap_dirty; g_save_err = 1;
-        return -1;
+    pthread_mutex_lock(&g_mu);
+    int rc;
+    if(!g_txn) rc = rewrite();
+    else {
+        g_txn = 0;
+        if(g_txn_err){
+            if(g_snap_n > 0) memcpy(g_cfg, g_snap, (size_t)g_snap_n * sizeof g_cfg[0]);
+            g_n = g_snap_n; g_dirty = g_snap_dirty; g_save_err = 1;
+            rc = -1;
+        } else rc = rewrite();
     }
-    return rewrite();
+    pthread_mutex_unlock(&g_mu);
+    return rc;
 }
 
 const char *cfg_get_str(const char *key, const char *def){
+    pthread_mutex_lock(&g_mu);
     cfg_entry_t *e = find(key);
-    return e ? e->v : def;
+    snprintf(g_str_ret, sizeof g_str_ret, "%s", e ? e->v : (def ? def : ""));
+    pthread_mutex_unlock(&g_mu);
+    return g_str_ret;
 }
 
 int cfg_set_str(const char *key, const char *v){
-    if(g_load_failed){ g_save_err = 1; return -1; }
-    if(put(key, v) < 0){ g_save_err = 1; return -1; }
-    return rewrite();
+    pthread_mutex_lock(&g_mu);
+    int rc;
+    if(g_load_failed){ g_save_err = 1; rc = -1; }
+    else if(put(key, v) < 0){ g_save_err = 1; rc = -1; }
+    else rc = rewrite();
+    pthread_mutex_unlock(&g_mu);
+    return rc;
 }
 int cfg_set_str_deferred(const char *key, const char *v){
-    if(g_load_failed){ g_save_err = 1; return -1; }
-    if(put(key, v) < 0){ g_save_err = 1; return -1; }
-    return 0;
+    pthread_mutex_lock(&g_mu);
+    int rc;
+    if(g_load_failed){ g_save_err = 1; rc = -1; }
+    else if(put(key, v) < 0){ g_save_err = 1; rc = -1; }
+    else rc = 0;
+    pthread_mutex_unlock(&g_mu);
+    return rc;
 }
 
 int cfg_remove_if(int (*match)(const char *key)){
-    if(g_load_failed || g_txn || !match){ g_save_err = 1; return -1; }
-    memcpy(g_snap, g_cfg, (size_t)g_n * sizeof g_cfg[0]);
-    int old_n = g_n, old_dirty = g_dirty, w = 0;
-    for(int i = 0; i < g_n; i++) if(!match(g_cfg[i].k)) g_cfg[w++] = g_cfg[i];
-    if(w == g_n) return 0;
-    g_n = w; g_dirty = 1;
-    if(rewrite() != 0){
-        if(g_renamed){
-            g_n = 0;
-            FILE *f = fopen(CFG_PATH, "r");
-            if(f){ if(cfg_parse_stream(f) < 0) g_load_failed = 1; fclose(f); } else g_load_failed = 1;
-            g_dirty = 1;
-            return -2;
+    pthread_mutex_lock(&g_mu);
+    int rc = 0;
+    if(g_load_failed || g_txn || !match){ g_save_err = 1; rc = -1; }
+    else {
+        memcpy(g_snap, g_cfg, (size_t)g_n * sizeof g_cfg[0]);
+        int old_n = g_n, old_dirty = g_dirty, w = 0;
+        for(int i = 0; i < g_n; i++) if(!match(g_cfg[i].k)) g_cfg[w++] = g_cfg[i];
+        if(w != g_n){
+            g_n = w; g_dirty = 1;
+            if(rewrite() != 0){
+                if(g_renamed){
+                    g_n = 0;
+                    FILE *f = fopen(CFG_PATH, "r");
+                    if(f){ if(cfg_parse_stream(f) < 0) g_load_failed = 1; fclose(f); } else g_load_failed = 1;
+                    g_dirty = 1;
+                    rc = -2;
+                } else {
+                    memcpy(g_cfg, g_snap, (size_t)old_n * sizeof g_cfg[0]);
+                    g_n = old_n; g_dirty = old_dirty;
+                    rc = -1;
+                }
+            }
         }
-        memcpy(g_cfg, g_snap, (size_t)old_n * sizeof g_cfg[0]);
-        g_n = old_n; g_dirty = old_dirty;
-        return -1;
     }
-    return 0;
+    pthread_mutex_unlock(&g_mu);
+    return rc;
 }

@@ -379,14 +379,17 @@ static pid_t env_restart_spawn(const char *cmd){
     return command_spawn(&p, argv) == 0 ? p : -1;
 }
 static int env_restart_wait(pid_t pid, int *status){ return (int)waitpid(pid, status, WNOHANG); }
+static void defer_reap_add(pid_t p);
 static void env_restart_kill(pid_t pid){
     if(pid <= 0) return;
     kill(-pid, SIGKILL);
     kill(pid, SIGKILL);
     for(int i = 0; i < 30; i++){
-        if(waitpid(pid, NULL, WNOHANG) == pid) return;
+        pid_t w = waitpid(pid, NULL, WNOHANG);
+        if(w == pid || (w < 0 && errno == ECHILD)) return;
         usleep(10000);
     }
+    defer_reap_add(pid);
 }
 static pid_t env_save_clock(void){
     ui_timekeep_save_now();
@@ -594,7 +597,10 @@ static int books_ensure_migrated(void){
     return 0;
 }
 static void migrate_books_retry_cb(lv_timer_t *t){
-    if(books_ensure_migrated()) lv_timer_del(t);
+    static uint32_t backoff_ms = 3000;
+    if(books_ensure_migrated()){ backoff_ms = 3000; lv_timer_del(t); return; }
+    backoff_ms = backoff_ms < 15000u ? backoff_ms * 2u : 30000u;
+    lv_timer_set_period(t, backoff_ms);
 }
 static void playlist_port_cb(lv_timer_t *t){
     static int tries;
@@ -833,10 +839,13 @@ static void app_run(const char *exec){
                 else if(now.tv_sec - t0.tv_sec >= 3){
                     if(grouped) kill(-pid, SIGKILL);
                     kill(pid, SIGKILL);
+                    int reaped = 0;
                     for(int k = 0; k < 20; k++){
-                        if(waitpid(pid, &status, WNOHANG) == pid) break;
+                        pid_t kw = waitpid(pid, &status, WNOHANG);
+                        if(kw == pid || (kw < 0 && errno == ECHILD)){ reaped = 1; break; }
                         usleep(100000);
                     }
+                    if(!reaped) defer_reap_add(pid);
                     killed = 1; break;
                 }
             } else holding = 0;
@@ -903,11 +912,16 @@ static void advance_probe_tick(int visible){
 static int run_bounded(char *const argv[], int timeout_ms);
 
 static void ipc_connect_retry_cb(lv_timer_t *t){
+    static uint32_t backoff_ms = 1000;
     if(ipc_start()==0){
+        backoff_ms = 1000;
         fprintf(stderr,"ipc connected (deferred)\n"); fflush(stderr);
         ipc_send_probe("02020008");
         lv_timer_del(t);
+        return;
     }
+    backoff_ms = backoff_ms < 15000u ? backoff_ms * 2u : 30000u;
+    lv_timer_set_period(t, backoff_ms);
 }
 
 static const struct bootstate_env g_bootstate_env = {
@@ -1090,7 +1104,15 @@ static void timekeep_boot(void){
         fprintf(stderr, "clock: system %ld vs RTC %ld, following the RTC\n", (long)now, (long)rtc); fflush(stderr);
         if(settimeofday(&tv, NULL) == 0) now = rtc;
     }
-    time_t saved = timekeep_load(TIME_FILE), fix = timekeep_pick(now, saved);
+    time_t saved = timekeep_load(TIME_FILE);
+    time_t dst = timekeep_rtc_saved_epoch(RTC_DEV, now, saved);
+    if(dst){
+        struct timeval tv = { .tv_sec = dst, .tv_usec = 0 };
+        fprintf(stderr, "clock: RTC %ld is %ld s off from the saved offset, using %ld\n",
+                (long)now, (long)(now - dst), (long)dst); fflush(stderr);
+        if(settimeofday(&tv, NULL) == 0){ now = dst; ui_rtc_save_now(); }
+    }
+    time_t fix = timekeep_pick(now, saved);
     if(fix){
         struct timeval tv = { .tv_sec = fix, .tv_usec = 0 };
         fprintf(stderr, "clock: %ld is behind the saved %ld, restoring the saved time\n", (long)now, (long)saved); fflush(stderr);

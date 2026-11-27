@@ -408,15 +408,33 @@ static int ad_opus_read(FILE *f, unsigned char *p, size_t n, ad_cancel_fn cancel
     }
     return 1;
 }
+static _Thread_local unsigned char *ad_page_scratch;
+static _Thread_local unsigned char *ad_pkt_scratch;
+static _Thread_local unsigned char *ad_tail_scratch;
+static _Thread_local unsigned char *ad_reach_scratch;
+static _Thread_local unsigned char *ad_last_page_scratch;
+static _Thread_local unsigned char *ad_last_tail_scratch;
+static void ad_scratch_release(void){
+    free(ad_page_scratch); free(ad_pkt_scratch);
+    free(ad_tail_scratch); free(ad_reach_scratch);
+    free(ad_last_page_scratch); free(ad_last_tail_scratch);
+    ad_page_scratch=NULL; ad_pkt_scratch=NULL;
+    ad_tail_scratch=NULL; ad_reach_scratch=NULL;
+    ad_last_page_scratch=NULL; ad_last_tail_scratch=NULL;
+}
 static long long ad_opus_tail(FILE *f, off_t fsz, off_t tags_end, uint32_t serial,
                               uint32_t head_seq, unsigned skip, unsigned long long head_g,
                               unsigned char *pkt, ad_cancel_fn cancel, void *ctx){
     off_t start=fsz>128*1024 ? fsz-128*1024 : 0;
     if(start<tags_end) start=tags_end;
     size_t n=(size_t)(fsz-start), first=n, candidates=0, budget=512*1024;
-    unsigned char *t=malloc(n), *reach=calloc(n+1,1);
+    unsigned char *t=ad_tail_scratch, *reach=ad_reach_scratch;
     long long result=0;
+    if(!t){ t=malloc(128*1024); if(t) ad_tail_scratch=t; }
+    if(!reach){ reach=malloc(128*1024+1); if(reach) ad_reach_scratch=reach; }
     if(!t || !reach){ result=AD_DEFERRED; goto done; }
+    if(n>128*1024){ result=AD_DEFERRED; goto done; }
+    memset(reach, 0, n+1);
     if(n<27) goto done;
     if(fseeko(f,start,SEEK_SET)){ result=-1; goto done; }
     int rr=ad_opus_read(f,t,n,cancel,ctx);
@@ -484,34 +502,35 @@ static long long ad_opus_tail(FILE *f, off_t fsz, off_t tags_end, uint32_t seria
         i+=off;
     }
 done:
-    free(reach); free(t); return result;
+    return result;
 }
 static long long ad_opus_last(FILE *f, off_t fsz){
+    enum { LAST_PAGE=27+255+65025, LAST_TAIL=256*1024 };
     unsigned char h[27];
     if(fsz < 27 || !ad_read_at(f, 0, h, 27) || memcmp(h, "OggS", 4) || h[4] || !h[26]) return 0;
     unsigned ns = h[26];
     size_t hs = 27 + ns;
     if(hs > 27 + 255) return 0;
-    unsigned char *pg = malloc(hs + 65025);
-    if(!pg) return 0;
-    if(!ad_read_at(f, 0, pg, hs)){ free(pg); return 0; }
+    unsigned char *pg = ad_last_page_scratch;
+    if(!pg){ pg = malloc(LAST_PAGE); if(!pg) return 0; ad_last_page_scratch = pg; }
+    if(!ad_read_at(f, 0, pg, hs)) return 0;
     size_t body = 0;
     for(unsigned i = 0; i < ns; i++) body += pg[27 + i];
-    if(body > 65025 || !ad_read_at(f, hs, pg + hs, body)){ free(pg); return 0; }
+    if(body > 65025 || !ad_read_at(f, hs, pg + hs, body)) return 0;
     size_t plen = 0;
     unsigned seg = 0;
     while(seg < ns && pg[27 + seg] == 255){ plen += 255; seg++; }
-    if(seg >= ns){ free(pg); return 0; }
+    if(seg >= ns) return 0;
     plen += pg[27 + seg];
-    if(plen < 19 || memcmp(pg + hs, "OpusHead", 8) || !ad_opus_head(pg + hs, plen)){ free(pg); return 0; }
+    if(plen < 19 || memcmp(pg + hs, "OpusHead", 8) || !ad_opus_head(pg + hs, plen)) return 0;
     unsigned skip = pg[hs + 10] | ((unsigned)pg[hs + 11] << 8);
     uint32_t serial = ad_le32(pg + 14);
-    free(pg);
+    unsigned char *t = ad_last_tail_scratch;
+    if(!t){ t = malloc(LAST_TAIL); if(!t) return 0; ad_last_tail_scratch = t; }
     off_t start = fsz > 256 * 1024 ? fsz - 256 * 1024 : 0;
     size_t n = (size_t)(fsz - start);
-    unsigned char *t = malloc(n);
-    if(!t) return 0;
-    if(fseeko(f, start, SEEK_SET) != 0 || fread(t, 1, n, f) != n){ free(t); return 0; }
+    if(n > LAST_TAIL) return 0;
+    if(fseeko(f, start, SEEK_SET) != 0 || fread(t, 1, n, f) != n) return 0;
     long long out = 0;
     for(size_t i = n - 27 + 1; i-- > 0; ){
         if(memcmp(t + i, "OggS", 4) || t[i + 4] || !t[i + 26]) continue;
@@ -526,13 +545,12 @@ static long long ad_opus_last(FILE *f, off_t fsz){
         if(g > skip) out = ad_muldiv(g - skip, 1000, 48000);
         break;
     }
-    free(t);
     return out;
 }
 static long long ad_opus(FILE *f, unsigned char **tags, uint32_t *taglen,
                          ad_cancel_fn cancel, void *ctx){
     enum { PACKET_MAX=1024*1024, PAGE_MAX=27+255+65025 };
-    unsigned char *page=malloc(PAGE_MAX), *pkt=malloc(PACKET_MAX);
+    unsigned char *page=ad_page_scratch, *pkt=ad_pkt_scratch;
     long long result=0;
     uint32_t serial=0, seq=0, plen=0;
     unsigned packets=0, skip=0, mapping=0;
@@ -541,7 +559,10 @@ static long long ad_opus(FILE *f, unsigned char **tags, uint32_t *taglen,
     off_t fsz=ad_size(f), tags_end=0;
     int small=fsz<=AD_OPUS_SMALL;
     size_t budget=2*1024*1024;
+    if(tags){ *tags=NULL; *taglen=0; }
     if(fsz<0){ result=-1; goto done; }
+    if(!page){ page=malloc(PAGE_MAX); if(page) ad_page_scratch=page; }
+    if(!pkt){ pkt=malloc(PACKET_MAX); if(pkt) ad_pkt_scratch=pkt; }
     if(!page || !pkt){ result=AD_DEFERRED; goto done; }
     if(fseeko(f,0,SEEK_SET)){ result=-1; goto done; }
     for(unsigned pages=0;; pages++){
@@ -583,7 +604,11 @@ static long long ad_opus(FILE *f, unsigned char **tags, uint32_t *taglen,
                 skip=pkt[10]|((unsigned)pkt[11]<<8); mapping=pkt[18];
             } else if(packets==1){
                 if((flags&4) || !ad_opus_tags(pkt,plen)) goto done;
-                if(tags){ *tags=pkt; *taglen=plen; pkt=NULL; result=1; goto done; }
+                if(tags){
+                    unsigned char *copy=malloc(plen);
+                    if(!copy){ result=AD_DEFERRED; goto done; }
+                    memcpy(copy,pkt,plen); *tags=copy; *taglen=plen; result=1; goto done;
+                }
                 if(mapping) goto done;
                 tags_end=ftello(f);
                 if(tags_end<0){ result=-1; goto done; }
@@ -620,7 +645,8 @@ done:
         long long last = ad_opus_last(f, fsz);
         if(last > 0) result = last;
     }
-    free(pkt); free(page); return result;
+    if(tags && !*tags && result == 1) result = 0;
+    return result;
 }
 
 static long long ad_ogg(FILE *f, off_t fsz, ad_cancel_fn cancel, void *ctx){

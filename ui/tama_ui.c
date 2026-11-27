@@ -237,7 +237,9 @@ static int      s_vis;
 static int      s_prev_stage = -1;
 static int      s_frame, s_ticks;
 static int      s_dirty;
-static time_t   s_saved_at;
+static long     s_saved_at = -1;
+static long     s_adv_mono;
+static time_t   s_adv_wall;
 static lv_timer_t *s_timer;
 static lv_obj_t *s_name, *s_sub, *s_scene, *s_stats, *s_row, *s_btn[B_COUNT], *s_btnlbl[B_COUNT];
 static lv_obj_t *s_lab[3];
@@ -393,8 +395,18 @@ static void note_stage_change(void){
     s_prev_stage = s_t.stage;
 }
 
+static long mono_s(void){ struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (long)ts.tv_sec; }
+static void adv_anchor(void){ s_adv_wall = time(NULL); s_adv_mono = mono_s(); }
+static void adv_tick(void){
+    long d = mono_s() - s_adv_mono;
+    if(d < 0) d = 0;
+    s_adv_mono += d;
+    s_adv_wall = (time_t)((long long)s_adv_wall + d);
+    tama_advance(&s_t, s_adv_wall);
+}
+
 static void save_now(void){
-    if(tama_save(&s_t, TAMA_FILE) == 0){ s_dirty = 0; s_saved_at = time(NULL); }
+    if(tama_save(&s_t, TAMA_FILE) == 0){ s_dirty = 0; s_saved_at = mono_s(); }
 }
 static void changed(void){ s_dirty = 1; save_now(); }
 
@@ -403,8 +415,10 @@ static void load_state(void){
         tama_new(&s_t, time(NULL), (unsigned)time(NULL));
         save_now();
     }
+    { time_t now = time(NULL); if(s_t.last > now) s_t.last = now; }
     s_have = 1;
     s_prev_stage = -1;
+    adv_anchor();
 }
 
 static void panel_close(void){ s_pmode = PN_NONE; set_hidden(s_panel, 1); }
@@ -476,7 +490,7 @@ static void panel_close_cb(lv_event_t *e){ if(lv_event_get_code(e) == LV_EVENT_C
 static void act_cb(lv_event_t *e){
     if(lv_event_get_code(e) != LV_EVENT_CLICKED || s_pmode != PN_NONE) return;
     int id = (int)(intptr_t)lv_event_get_user_data(e);
-    tama_advance(&s_t, time(NULL));
+    adv_tick();
     switch(id){
     case B_FEED:
         if(s_t.asleep){ ui_toast("Asleep"); break; }
@@ -495,6 +509,7 @@ static void act_cb(lv_event_t *e){
     case B_NEW:
         tama_new(&s_t, time(NULL), (unsigned)time(NULL) ^ 0x9e3779b9u);
         s_prev_stage = s_t.stage;
+        adv_anchor();
         changed();
         refresh_all();
         ui_toast("A new egg");
@@ -510,9 +525,9 @@ static void tick_cb(lv_timer_t *t){
     if(!s_vis || !s_have) return;
     if(++s_ticks >= ADV_TICKS){
         s_ticks = 0;
-        tama_advance(&s_t, time(NULL));
+        adv_tick();
         s_dirty = 1;
-        if(time(NULL) - s_saved_at >= SAVE_GAP_S) save_now();
+        if(s_saved_at < 0 || mono_s() - s_saved_at >= SAVE_GAP_S) save_now();
         note_stage_change();
         refresh_all();
         return;
@@ -525,7 +540,7 @@ static void tick_cb(lv_timer_t *t){
 void tama_visible(int on){
     if(on){
         if(!s_have) load_state();
-        tama_advance(&s_t, time(NULL));
+        adv_tick();
         s_dirty = 1;
         s_vis = 1; s_frame = 0; s_ticks = 0;
         note_stage_change();
@@ -542,7 +557,7 @@ void tama_visible(int on){
 
 void tama_open(void){
     load_state();
-    tama_advance(&s_t, time(NULL));
+    adv_tick();
     s_dirty = 1;
     s_prev_stage = s_t.stage;
     refresh_all();

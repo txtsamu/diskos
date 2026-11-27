@@ -326,7 +326,7 @@ static void exec_proof(int fd, char **argv, const struct meta *m) {
         if (fork() != 0) _exit(0);
 #endif
         close(pp[1]);
-        if (g_argv0) strncpy(g_argv0, "dlw", 4);
+        if (g_argv0 && strlen(g_argv0) >= 3) strncpy(g_argv0, "dlw", 4);
         {   char b; ssize_t r;
             do r = read(pp[0], &b, 1); while (r < 0 && errno == EINTR);
             if (r == 0) {

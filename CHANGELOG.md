@@ -77,6 +77,17 @@ Changes in this fork since 1.2.1. Flashed and checked on a Snowsky Disc running 
 
 ### Fixed
 
+- **Audit sweep across the 25 reliability categories in `claude-research/2026-11-28-codebase-audit.md`.** Fixed a
+  crash on Opus files with unreadable tags (`tags == NULL` reaching `tags + 8` with a `len - 8` underflow), stdio in a
+  `SIGALRM` handler and stdio after `fork` without `exec`, the launcher's pinned-PID data race, unsynchronized reads of
+  the config array, un-reaped children on power-off/restart/app close, duplicate cover decodes and the decoder mutex
+  held across the external `diskos-artdec` child, and SD probes under the IO mutex. The scanner now parses tags and
+  CUE/ISO metadata outside the write transaction and commits in short batches; writes use `BEGIN IMMEDIATE` with a
+  rollback on every error path; missing playlist, album/artist/genre and play-stat indexes are created once on first
+  open; playlist and subtrack lookups are batched. HTTP fetches bound retries and wall-clock time, `read_file` opens
+  then `fstat`s, retry loops back off, DST drift is corrected from the saved offset, and widget timers use
+  `CLOCK_MONOTONIC`. The installer closes its writer, image and state handles on every path and reaps the
+  sleep-inhibitor child. Host suites, ASan/UBSan tests and the mipsel musl build pass; not yet flashed on a Disc.
 - **The microSD card is unmounted before power-off and before Restart.** Neither path called `umount`, so the kernel
   never cleared the FAT clean bit and the next boot could report `Volume was not properly unmounted`. The stock player
   keeps the last track open, so a plain unmount returns `EBUSY`; diskOS now asks the player to release the card through

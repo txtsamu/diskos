@@ -197,20 +197,19 @@ static void *lyrics_thread(void *arg)
         pthread_mutex_lock(&g_ly_mu); g_lphase = 1; pthread_mutex_unlock(&g_ly_mu);
         if(job->artist[0])
             snprintf(cmd, sizeof cmd,
-                "wget -qO- -T 12 'https://lrclib.net/api/search?track_name=%s&artist_name=%s' 2>/dev/null",
+                "wget -qO- -T 12 -t 1 'https://lrclib.net/api/search?track_name=%s&artist_name=%s' 2>/dev/null",
                 job->title, job->artist);
         else
             snprintf(cmd, sizeof cmd,
-                "wget -qO- -T 12 'https://lrclib.net/api/search?track_name=%s' 2>/dev/null", job->title);
-        FILE *f = popen(cmd, "r");
-        if(f){ int n = fread(resp, 1, sizeof(resp)-1, f); resp[n>0?n:0] = 0; pclose(f); }
-        else fprintf(stderr, "lyrics popen failed: %s\n", strerror(errno));
+                "wget -qO- -T 12 -t 1 'https://lrclib.net/api/search?track_name=%s' 2>/dev/null", job->title);
+        int n = ui_run_cap_bounded(cmd, resp, sizeof resp, 20000);
+        if(n <= 0) fprintf(stderr, "lyrics fetch failed\n");
         g_lkind = 2;
         if(!json_lyrics(resp, "syncedLyrics", g_lbuf, sizeof g_lbuf)){
             g_lkind = 1;
             json_lyrics(resp, "plainLyrics", g_lbuf, sizeof g_lbuf);
         }
-        if(f && !g_lbuf[0]) fprintf(stderr, "lyrics: lrclib returned no lyrics for '%s'\n", job->title);
+        if(n > 0 && !g_lbuf[0]) fprintf(stderr, "lyrics: lrclib returned no lyrics for '%s'\n", job->title);
     }
 
     if(!g_lbuf[0]){

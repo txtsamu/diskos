@@ -122,9 +122,16 @@ static int lrc_parse(const char *src, lrc_line_t *lines, int maxl, char *text, i
         s = *e ? e + 1 : e;
     }
     for(int i = 1; i < n; i++){
-        lrc_line_t v = lines[i]; int j = i;
-        while(j > 0 && lines[j - 1].ms > v.ms){ lines[j] = lines[j - 1]; j--; }
-        lines[j] = v;
+        lrc_line_t v = lines[i];
+        int lo = 0, hi = i;
+        while(lo < hi){
+            int mid = lo + (hi - lo) / 2;
+            if(lines[mid].ms <= v.ms) lo = mid + 1; else hi = mid;
+        }
+        if(lo < i){
+            memmove(&lines[lo + 1], &lines[lo], (size_t)(i - lo) * sizeof *lines);
+            lines[lo] = v;
+        }
     }
     if(synced) *synced = n >= 2;
     return n;

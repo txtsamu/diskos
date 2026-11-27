@@ -172,7 +172,7 @@ void ui_pp_glyph(lv_obj_t *label, int playing)
     }
 }
 
-typedef struct { char *text; } label_input_t;
+typedef struct { char *text; size_t cap; } label_input_t;
 static void label_input_free(lv_event_t *e)
 {
     label_input_t *in = lv_event_get_user_data(e);
@@ -193,8 +193,14 @@ int ui_label_input_changed(lv_obj_t *obj, const char *txt)
         if(!in) return 1;
         if(!lv_obj_add_event_cb(obj, label_input_free, LV_EVENT_DELETE, in)){ free(in); return 1; }
     }
-    free(in->text);
-    in->text = strdup(txt);
+    size_t n = strlen(txt) + 1;
+    if(in->cap < n){
+        char *b = realloc(in->text, n);
+        if(!b) return 1;
+        in->text = b;
+        in->cap = n;
+    }
+    memcpy(in->text, txt, n);
     return 1;
 }
 int ui_label_set_changed(lv_obj_t *obj, const char *txt)
@@ -245,9 +251,11 @@ static void hifi_ticks_create(lv_obj_t *parent){
         int deg = 132 + 6 * i;
         double a = deg * 3.141592653589793 / 180.0;
         int major = (deg % 30) == 0;
-        g_hifi_tick_pts[i][0] = (lv_point_precise_t){ 180 + (major ? 166 : 170) * cos(a),
-                                                       180 + (major ? 166 : 170) * sin(a) };
-        g_hifi_tick_pts[i][1] = (lv_point_precise_t){ 180 + 175 * cos(a), 180 + 175 * sin(a) };
+        int r0 = major ? 166 : 170;
+        g_hifi_tick_pts[i][0] = (lv_point_precise_t){ (lv_value_precise_t)lround(180 + r0 * cos(a)),
+                                                        (lv_value_precise_t)lround(180 + r0 * sin(a)) };
+        g_hifi_tick_pts[i][1] = (lv_point_precise_t){ (lv_value_precise_t)lround(180 + 175 * cos(a)),
+                                                        (lv_value_precise_t)lround(180 + 175 * sin(a)) };
         lv_obj_t *tick = lv_line_create(parent);
         lv_line_set_points(tick, g_hifi_tick_pts[i], 2);
         lv_obj_set_style_line_width(tick, major ? 2 : 1, 0);

@@ -60,3 +60,37 @@ time_t timekeep_rtc_epoch(const char *dev){
     time_t t = mktime(&tm);
     return (t == (time_t)-1 || t <= 0) ? 0 : t;
 }
+
+static long local_offset(time_t t){
+    struct tm tm;
+    if(!localtime_r(&t, &tm)) return 0;
+    long long utc = (long long)timegm(&tm);
+    return (long)(utc - (long long)t);
+}
+
+static time_t rtc_saved_candidate(time_t naive, time_t now, time_t saved){
+    if(!in_range((long long)naive) || !in_range((long long)now) || !in_range((long long)saved)) return 0;
+    long long cand = (long long)naive - (long long)local_offset(saved);
+    if(!in_range(cand)) return 0;
+    long long diff = cand - (long long)now;
+    if(diff < 0) diff = -diff;
+    if(diff <= TIMEKEEP_TOL_S) return 0;
+    if(diff > TIMEKEEP_DST_S + TIMEKEEP_TOL_S) return 0;
+    if(cand < (long long)saved - TIMEKEEP_TOL_S) return 0;
+    return (time_t)cand;
+}
+
+time_t timekeep_rtc_saved_epoch(const char *dev, time_t now, time_t saved){
+    if(!in_range((long long)saved) || !in_range((long long)now)) return 0;
+    int fd = open(dev, O_RDONLY);
+    if(fd < 0) return 0;
+    struct rtc_time r;
+    memset(&r, 0, sizeof r);
+    int rc = ioctl(fd, RTC_RD_TIME, &r);
+    close(fd);
+    if(rc != 0) return 0;
+    struct tm tm; memset(&tm, 0, sizeof tm);
+    tm.tm_year = r.tm_year; tm.tm_mon = r.tm_mon; tm.tm_mday = r.tm_mday;
+    tm.tm_hour = r.tm_hour; tm.tm_min = r.tm_min; tm.tm_sec = r.tm_sec;
+    return rtc_saved_candidate(timegm(&tm), now, saved);
+}

@@ -129,6 +129,7 @@ static void aw_cancel(void){
     aw_pixels_free(&g_wres); g_wready = 0;
     pthread_mutex_unlock(&g_wmu);
 }
+static uint8_t g_aw_src[AW_SRC*AW_SRC*4];
 static void *aw_worker(void *arg){
     (void)arg;
     for(;;){
@@ -139,7 +140,7 @@ static void *aw_worker(void *arg){
         g_wwant = 0;
         pthread_mutex_unlock(&g_wmu);
         sprite_t sp = { .idx = idx, .asked = 1 };
-        uint8_t src[AW_SRC*AW_SRC*4];
+        uint8_t *src = g_aw_src;
         for(int i=0;i<n;i++){
             pthread_mutex_lock(&g_wmu);
             int stale = gen != g_wgen;
@@ -212,17 +213,17 @@ static void aw_render_card(int c){
     if(lv_image_get_src(si) != &sp->sdsc) lv_image_set_src(si, &sp->sdsc);
 
     int fade = 255;
-    if(a > 2.25f){ fade = (int)((2.75f - a)/0.5f * 255); if(fade<0) fade=0; }
+    if(a > 2.25f){ fade = (int)lroundf((2.75f - a)/0.5f * 255); if(fade<0) fade=0; }
     int fo, so;
-    if(a <= 1.0f){ fo = (int)((1.0f - a)*255); so = (int)(a*255); }
+    if(a <= 1.0f){ fo = (int)lroundf((1.0f - a)*255); so = (int)lroundf(a*255); }
     else { fo = 0; so = 255; }
     fo = fo*fade/255; so = so*fade/255;
 
     float x = aw_xmap(epos);
-    lv_obj_set_pos(fi, (int)(x - AW_SRC/2), 72);
+    lv_obj_set_pos(fi, (int)lroundf(x - AW_SRC/2), 72);
     lv_obj_set_style_image_opa(fi, (lv_opa_t)fo, 0);
     if(fo>0) lv_obj_clear_flag(fi, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(fi, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_set_pos(si, (int)(x - AW_SIDE_W/2), 78);
+    lv_obj_set_pos(si, (int)lroundf(x - AW_SIDE_W/2), 78);
     lv_obj_set_style_image_opa(si, (lv_opa_t)so, 0);
     if(so>0) lv_obj_clear_flag(si, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(si, LV_OBJ_FLAG_HIDDEN);
 }
@@ -330,6 +331,47 @@ static char (*g_seed_names)[MDB_STR];
 static int         g_seed_n, g_seed_cur;
 static lv_timer_t *g_seed_timer;
 static int *g_seed_rep;
+typedef struct { int ord, id; } aw_alb_t;
+static aw_alb_t *g_alb_idx;
+static int       g_alb_n;
+static int aw_alb_cmp(const void *a, const void *b){
+    const aw_alb_t *x = a, *y = b;
+    const mdb_song_t *sx = mdb_song(x->ord), *sy = mdb_song(y->ord);
+    if(!sx || !sy) return x->ord - y->ord;
+    int c = strcmp(sx->album, sy->album);
+    return c ? c : x->ord - y->ord;
+}
+static void aw_alb_build(void){
+    free(g_alb_idx); g_alb_idx = NULL; g_alb_n = 0;
+    int n = mdb_song_count();
+    if(n <= 0) return;
+    aw_alb_t *a = malloc((size_t)n * sizeof *a);
+    if(!a) return;
+    int m = 0;
+    for(int i=0;i<n;i++){
+        const mdb_song_t *s = mdb_song(i);
+        if(!s) continue;
+        a[m].ord = i; a[m].id = s->id; m++;
+    }
+    qsort(a, (size_t)m, sizeof *a, aw_alb_cmp);
+    g_alb_idx = a; g_alb_n = m;
+}
+static int aw_album_ids(const char *album, int *ids, int cap){
+    if(!album || !ids || cap <= 0 || g_alb_n <= 0) return 0;
+    int lo = 0, hi = g_alb_n;
+    while(lo < hi){
+        int mid = lo + (hi - lo) / 2;
+        const mdb_song_t *s = mdb_song(g_alb_idx[mid].ord);
+        if(s && strcmp(s->album, album) < 0) lo = mid + 1; else hi = mid;
+    }
+    int n = 0;
+    for(int i=lo;i<g_alb_n && n<cap;i++){
+        const mdb_song_t *s = mdb_song(g_alb_idx[i].ord);
+        if(!s || strcmp(s->album, album)) break;
+        ids[n++] = g_alb_idx[i].id;
+    }
+    return n;
+}
 static void aw_seed_cb(lv_timer_t *t){
     if(!g_seed_names || g_seed_cur >= g_seed_n){ lv_timer_delete(t); g_seed_timer = NULL; return; }
     lv_timer_set_period(t, 50);
@@ -338,11 +380,12 @@ static void aw_seed_cb(lv_timer_t *t){
         if(g_seed_rep && g_seed_rep[g_seed_cur] > 0){ ids[0] = g_seed_rep[g_seed_cur]; m = 1; }
         for(int pass = 0; pass < 2; pass++){
             int found = 0;
+            char paths[6][512];
+            if(m > 0) mdb_song_paths(ids, m, &paths[0][0], sizeof paths[0], sizeof paths[0]);
             for(int i=0;i<m;i++){
-                char track[512]; track[0]=0;
-                if(mdb_song_path(ids[i], track, sizeof track) && track[0]){
+                if(paths[i][0]){
                     found = 1;
-                    if(!coverart_prewarm_enqueue(track)){
+                    if(!coverart_prewarm_enqueue(paths[i])){
                         lv_timer_set_period(t, 2000);
                         return;
                     }
@@ -350,7 +393,7 @@ static void aw_seed_cb(lv_timer_t *t){
                 }
             }
             if(found || pass) break;
-            m = mdb_album_track_ids(g_seed_names[g_seed_cur], ids, 6);
+            m = aw_album_ids(g_seed_names[g_seed_cur], ids, 6);
         }
         g_seed_cur++;
     }
@@ -369,6 +412,7 @@ void albumwall_prewarm_seed(void){
         seed_cap = want;
     }
     g_seed_n = mdb_albums(g_seed_names, artists, counts, seed_cap); g_seed_cur = 0;
+    aw_alb_build();
     if(mdb_album_rep_ids(g_seed_rep, seed_cap) != g_seed_n)
         for(int i=0;i<seed_cap;i++) g_seed_rep[i] = 0;
     if(g_seed_n > 0 && !g_seed_timer) g_seed_timer = lv_timer_create(aw_seed_cb, 50, NULL);
@@ -419,8 +463,8 @@ static int aw_prefetch_step(unsigned g){
                 if(pthread_create(&th, NULL, aw_worker, NULL)==0){ pthread_detach(th); g_wstarted = 1; }
             }
             if(g_wstarted){
-                int ids[6]; g_wn = mdb_album_track_ids(g_names[sp->idx], ids, 6);
-                for(int i=0;i<g_wn;i++){ g_wpaths[i][0]=0; mdb_song_path(ids[i], g_wpaths[i], sizeof g_wpaths[i]); }
+                int ids[6]; g_wn = aw_album_ids(g_names[sp->idx], ids, 6);
+                if(g_wn > 0) mdb_song_paths(ids, g_wn, &g_wpaths[0][0], sizeof g_wpaths[0], sizeof g_wpaths[0]);
                 g_widx = sp->idx; g_wac_gen = g; sp->asked = 1; g_wbusy = g_wwant = 1;
                 pthread_cond_signal(&g_wcv);
             }

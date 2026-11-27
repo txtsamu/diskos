@@ -323,7 +323,8 @@ def have_stock_image():
     try:
         if not (os.path.exists(dst) and os.path.exists(shafile)):
             return False
-        want = open(shafile).read().strip()
+        with open(shafile) as f:
+            want = f.read().strip()
         return sha256_file(dst) == want
     except OSError:
         return False
@@ -351,8 +352,9 @@ def wipe_all():
         return d, [(d, "refusing to delete a root/home/current directory")]
     if not (os.path.isdir(d) and _is_our_statedir(d)):
         return d, [(d, "not a diskOS state dir (no sentinel or known state) - refusing to delete")]
+    getuid = getattr(os, "getuid", None)
     try:
-        if os.stat(d).st_uid != os.getuid():
+        if getuid is not None and os.stat(d).st_uid != getuid():
             return d, [(d, "state dir is not owned by you - refusing to delete")]
     except OSError as e:
         return d, [(d, str(e))]

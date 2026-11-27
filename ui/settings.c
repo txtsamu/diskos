@@ -12,7 +12,6 @@
 #include "sysconfig.h"
 #include "fwcaps.h"
 #include "version.h"
-#include "md5.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>
@@ -257,8 +256,17 @@ static int tz_install(const char *zone){
     }
     return 0;
 }
+static int tz_clear(void){
+    if(unlink("/usr/data/localtime") != 0 && errno != ENOENT) return -1;
+    int dfd = open("/usr/data", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if(dfd >= 0){ fsync(dfd); close(dfd); }
+    return 0;
+}
 static void apply_timezone(int v){
-    if(v > 0 && v < TZ_COUNT && tz_install(TZ_ZONE[v]) != 0){
+    int rc = 0;
+    if(v == 0) rc = tz_clear();
+    else if(v > 0 && v < TZ_COUNT) rc = tz_install(TZ_ZONE[v]);
+    if(rc != 0){
         cfg_set_int("tz_idx", g_set_prev);
         ui_toast("Couldn't set the time zone");
         lv_async_call(detail_refresh_async, NULL);
@@ -279,41 +287,42 @@ static void apply_workmode(int v){ (void)v; modes_open(); }
 static void apply_eq_custom(int v){ (void)v; screen_show(SCR_EQ); }
 static void apply_qsconfig(int v){ (void)v; screen_show(SCR_QSCONFIG); }
 
+static int boot_default_name_range(unsigned long long *lo, unsigned long long *hi){
+    int fd = open("/proc/self/stat", O_RDONLY | O_CLOEXEC);
+    if(fd < 0) return 0;
+    char buf[1024];
+    ssize_t n = read(fd, buf, sizeof buf - 1);
+    close(fd);
+    if(n <= 0) return 0;
+    buf[n] = 0;
+    char *q = strrchr(buf, ')');
+    if(!q || !q[1]) return 0;
+    unsigned long long field[64] = {0};
+    int i = 3;
+    char *save = NULL;
+    for(char *t = strtok_r(q + 2, " ", &save); t && i < 60; t = strtok_r(NULL, " ", &save), i++)
+        field[i] = strtoull(t, NULL, 10);
+    if(!field[48] || field[49] <= field[48] || field[49] - field[48] > 65536) return 0;
+    *lo = field[48]; *hi = field[49];
+    return 1;
+}
 static void apply_boot_default(int v){
     const char *flag = "/usr/data/boot_default_stock";
 
     if(rst_reap_free() < 1){ ui_toast("Couldn't change boot UI"); return; }
 
+    unsigned long long name_lo = 0, name_hi = 0;
+    int have_name = boot_default_name_range(&name_lo, &name_hi);
     int ok = 0;
     pid_t p = fork();
     if(p == 0){
         setsid();
+        if(!have_name) _exit(2);
         {
-            int renamed = 0;
-            FILE *sf = fopen("/proc/self/stat", "r");
-            if(sf){
-                char buf[1024];
-                size_t n = fread(buf, 1, sizeof buf - 1, sf);
-                fclose(sf);
-                buf[n] = 0;
-                char *q = strrchr(buf, ')');
-                unsigned long long field[64] = {0};
-                if(q){
-                    int i = 3;
-                    char *save = NULL;
-                    for(char *t = strtok_r(q + 2, " ", &save); t && i < 60; t = strtok_r(NULL, " ", &save), i++)
-                        field[i] = strtoull(t, NULL, 10);
-                }
-                unsigned long long start = field[48], end = field[49];
-                if(start && end > start && end - start <= 65536){
-                    static const char name[] = "diskos-pref";
-                    size_t len = (size_t)(end - start);
-                    memset((void *)(uintptr_t)start, 0, len);
-                    memcpy((void *)(uintptr_t)start, name, len < sizeof name ? len - 1 : sizeof name - 1);
-                    renamed = 1;
-                }
-            }
-            if(!renamed) _exit(2);
+            static const char name[] = "diskos-pref";
+            size_t len = (size_t)(name_hi - name_lo);
+            memset((void *)(uintptr_t)name_lo, 0, len);
+            memcpy((void *)(uintptr_t)name_lo, name, len < sizeof name ? len - 1 : sizeof name - 1);
         }
         int r = 0;
         if(v == 1){
@@ -753,6 +762,97 @@ static void set_val(const setting_t *s, int v){
     if(s->cfg_key && strcmp(s->cfg_key, "eq_preset")) cfg_set_int(s->cfg_key, v);
     if(s->apply) s->apply(v);
 }
+static const uint32_t about_md5_k[64] = {
+    0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee,
+    0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
+    0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be,
+    0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
+    0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa,
+    0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
+    0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed,
+    0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
+    0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c,
+    0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
+    0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05,
+    0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
+    0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039,
+    0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+    0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1,
+    0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391
+};
+static const unsigned char about_md5_rot[64] = {
+    7,12,17,22, 7,12,17,22, 7,12,17,22, 7,12,17,22,
+    5,9,14,20, 5,9,14,20, 5,9,14,20, 5,9,14,20,
+    4,11,16,23, 4,11,16,23, 4,11,16,23, 4,11,16,23,
+    6,10,15,21, 6,10,15,21, 6,10,15,21, 6,10,15,21
+};
+typedef struct { uint32_t st[4]; uint64_t total; unsigned char buf[64]; size_t used; } about_md5_ctx;
+static void about_md5_block(uint32_t st[4], const unsigned char *p){
+    uint32_t m[16];
+    for(int i = 0; i < 16; i++)
+        m[i] = (uint32_t)p[i*4] | ((uint32_t)p[i*4+1] << 8) | ((uint32_t)p[i*4+2] << 16) | ((uint32_t)p[i*4+3] << 24);
+    uint32_t a = st[0], b = st[1], c = st[2], d = st[3];
+    for(int i = 0; i < 64; i++){
+        uint32_t f; int g;
+        if(i < 16){ f = (b & c) | (~b & d); g = i; }
+        else if(i < 32){ f = (d & b) | (~d & c); g = (5 * i + 1) & 15; }
+        else if(i < 48){ f = b ^ c ^ d; g = (3 * i + 5) & 15; }
+        else { f = c ^ (b | ~d); g = (7 * i) & 15; }
+        uint32_t tmp = d; d = c; c = b;
+        uint32_t x = a + f + about_md5_k[i] + m[g];
+        unsigned r = about_md5_rot[i];
+        b = b + ((x << r) | (x >> (32 - r)));
+        a = tmp;
+    }
+    st[0] += a; st[1] += b; st[2] += c; st[3] += d;
+}
+static void about_md5_init(about_md5_ctx *c){
+    static const uint32_t iv[4] = { 0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476 };
+    memcpy(c->st, iv, sizeof iv);
+    c->total = 0; c->used = 0;
+}
+static void about_md5_update(about_md5_ctx *c, const unsigned char *p, size_t n){
+    c->total += n;
+    while(n > 0){
+        size_t room = sizeof c->buf - c->used;
+        size_t take = n < room ? n : room;
+        memcpy(c->buf + c->used, p, take);
+        c->used += take; p += take; n -= take;
+        if(c->used == sizeof c->buf){ about_md5_block(c->st, c->buf); c->used = 0; }
+    }
+}
+static void about_md5_final(about_md5_ctx *c, unsigned char out[16]){
+    uint64_t bits = c->total * 8u;
+    size_t i = c->used;
+    c->buf[i++] = 0x80;
+    if(i > 56){
+        while(i < 64) c->buf[i++] = 0;
+        about_md5_block(c->st, c->buf);
+        i = 0;
+    }
+    while(i < 56) c->buf[i++] = 0;
+    for(int b = 0; b < 8; b++) c->buf[56 + b] = (unsigned char)(bits >> (8 * b));
+    about_md5_block(c->st, c->buf);
+    for(int w = 0; w < 4; w++)
+        for(int b = 0; b < 4; b++) out[w*4 + b] = (unsigned char)(c->st[w] >> (8 * b));
+}
+static long long about_md5_fd(int fd, char *hex){
+    static const char hx[] = "0123456789abcdef";
+    static unsigned char chunk[16384];
+    about_md5_ctx ctx; unsigned char dg[16];
+    about_md5_init(&ctx);
+    for(;;){
+        ssize_t r = read(fd, chunk, sizeof chunk);
+        if(r < 0 && errno == EINTR) continue;
+        if(r < 0) return -1;
+        if(r == 0) break;
+        about_md5_update(&ctx, chunk, (size_t)r);
+    }
+    about_md5_final(&ctx, dg);
+    for(int i = 0; i < 16; i++){ hex[i*2] = hx[dg[i] >> 4]; hex[i*2+1] = hx[dg[i] & 15]; }
+    hex[32] = 0;
+    return (long long)ctx.total;
+}
 static void read_about(char *buf, int n){
     static char id[9];
     if(!id[0]){
@@ -760,16 +860,9 @@ static void read_about(char *buf, int n){
         int fd = open("/proc/self/exe", O_RDONLY | O_CLOEXEC);
         struct stat st;
         if(fd >= 0 && fstat(fd, &st) == 0 && st.st_size > 0 && st.st_size < 64*1024*1024){
-            unsigned char *b = malloc((size_t)st.st_size);
-            size_t got = 0;
-            while(b && got < (size_t)st.st_size){
-                ssize_t r = read(fd, b + got, (size_t)st.st_size - got);
-                if(r < 0 && errno == EINTR) continue;
-                if(r <= 0) break;
-                got += (size_t)r;
-            }
-            if(b && got == (size_t)st.st_size){ char hex[33]; md5_hex(b, got, hex); snprintf(id, sizeof id, "%.8s", hex); }
-            free(b);
+            char hex[33];
+            long long got = about_md5_fd(fd, hex);
+            if(got == (long long)st.st_size) snprintf(id, sizeof id, "%.8s", hex);
         }
         if(fd >= 0) close(fd);
     }

@@ -37,6 +37,7 @@ static unsigned g_users;
 static int g_allowed, g_fault, g_ready;
 static int g_sd_writable = 1;
 static int g_sd_writers;
+static unsigned g_gate_seq;
 static _Atomic int g_sd_hold = 0;
 static _Atomic int g_launch_verdict = -1;
 static _Atomic int g_sd_quiesce = 0;
@@ -54,7 +55,7 @@ static void set_writable(int v){
 }
 static void card_close(void){
     pthread_mutex_lock(&g_mu);
-    g_allowed = 0; g_sd_writable = 0;
+    g_allowed = 0; g_sd_writable = 0; g_gate_seq++;
     fault_note();
     pthread_mutex_unlock(&g_mu);
 }
@@ -66,7 +67,13 @@ static int media_local(void){
 }
 int sd_io_begin(void){
     pthread_mutex_lock(&g_mu);
-    int ok = g_allowed && g_ready && media_local();
+    unsigned seq = g_gate_seq;
+    int open = g_allowed && g_ready;
+    pthread_mutex_unlock(&g_mu);
+    if(!open) return 0;
+    int local = media_local();
+    pthread_mutex_lock(&g_mu);
+    int ok = local && seq == g_gate_seq && g_allowed && g_ready;
     if(ok) g_users++;
     pthread_mutex_unlock(&g_mu);
     return ok;
@@ -104,7 +111,13 @@ int sd_drained(void){
 }
 static int sd_io_resume(void){
     pthread_mutex_lock(&g_mu);
-    int ok = !g_fault && g_users == 0 && g_ready && media_local();
+    unsigned seq = g_gate_seq;
+    int base = !g_fault && g_ready && g_users == 0;
+    pthread_mutex_unlock(&g_mu);
+    if(!base) return 0;
+    int local = media_local();
+    pthread_mutex_lock(&g_mu);
+    int ok = base && local && seq == g_gate_seq && !g_fault && g_users == 0;
     if(ok) g_allowed = 1;
     pthread_mutex_unlock(&g_mu);
     return ok;

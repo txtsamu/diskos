@@ -592,6 +592,7 @@ static int scan_cancelled(void *ctx){
     return atomic_load(&g_abort);
 }
 
+static _Thread_local unsigned char *g_ogg_pkt;
 static void ogg_read(FILE *f, char *title,char *artist,char *album,char *genre,
                      char *album_artist, int *track, int *disc, int *rerr, int *title_tag){
     unsigned char id[8];
@@ -602,17 +603,16 @@ static void ogg_read(FILE *f, char *title,char *artist,char *album,char *genre,
             long long rc=ad_opus(f,&tags,&len,scan_cancelled,NULL);
             if(rc==AD_CANCELLED){ if(rerr) *rerr=AD_CANCELLED; }
             else if(rc<0){ if(rerr) *rerr=1; }
-            if(rc>0){
+            if(rc>0 && tags && len>=8)
                 comments_with_provenance(tags+8,len-8,title,artist,album,genre,album_artist,track,disc,title_tag);
-                free(tags);
-            }
+            free(tags);
             return;
         }
     }
     if(fseek(f,0,SEEK_SET)!=0){ if(rerr && errno==EIO) *rerr=1; return; }
     enum { OGG_MAX = 1024*1024 };
-    unsigned char *pkt = malloc(OGG_MAX);
-    if(!pkt){ if(rerr)*rerr=1; return; }
+    unsigned char *pkt = g_ogg_pkt;
+    if(!pkt){ pkt = malloc(OGG_MAX); if(!pkt){ if(rerr)*rerr=1; return; } g_ogg_pkt = pkt; }
     uint32_t plen = 0, serial = 0; int npkt = 0, have_serial = 0;
     for(int page = 0; page < 64 && npkt < 2; page++){
         unsigned char h[27], seg[255];
@@ -643,7 +643,6 @@ static void ogg_read(FILE *f, char *title,char *artist,char *album,char *genre,
         }
         if(npkt >= 2) break;
     }
-    free(pkt);
 }
 
 static void ape_read(FILE *f, char *title,char *artist,char *album,char *genre,
@@ -889,9 +888,12 @@ static const char *BOOKOK_DDL = "CREATE TEMP TABLE IF NOT EXISTS book_ok(PATH TE
 static const char *BOOKOK_INS = "INSERT OR IGNORE INTO book_ok(PATH) VALUES(?);";
 static const char *DUROK_DDL = "CREATE TEMP TABLE IF NOT EXISTS book_dur_ok(PATH TEXT PRIMARY KEY);";
 static const char *DUROK_INS = "INSERT OR IGNORE INTO book_dur_ok(PATH) VALUES(?);";
+static const char *HAS_PATH = "SELECT 1 FROM SONG WHERE PATH=?1 LIMIT 1;";
+static const char *UPD_DUR = "UPDATE SONG SET DURATION=?2 WHERE PATH=?1 AND COALESCE(IS_CUE,0)=0 "
+                             "AND COALESCE(IS_ISO,0)=0;";
 
 static sqlite3 *g_db;
-static sqlite3_stmt *g_ins, *g_upd, *g_seen, *g_cuechk, *g_bookok, *g_durok;
+static sqlite3_stmt *g_ins, *g_upd, *g_seen, *g_cuechk, *g_bookok, *g_durok, *g_has, *g_durupd;
 static const char *CUE_CHECK =
     "SELECT 1 FROM SONG WHERE PATH=?1 AND (COALESCE(IS_CUE,0)=1 OR COALESCE(IS_ISO,0)=1) LIMIT 1;";
 
@@ -932,12 +934,20 @@ static void mark_seen(const char *path){
     sqlite3_bind_text(g_seen, 1, path, -1, SQLITE_TRANSIENT);
     if(sqlite3_step(g_seen) != SQLITE_DONE) g_prune_blocked = 1;
 }
-static void upsert_song(const char *path, const char *fname){
+#define SCAN_BATCH 128
+typedef struct {
+    char path[MAXPATH], fname[TAGLEN];
+    char title[TAGLEN], artist[TAGLEN], album[TAGLEN], genre[TAGLEN], album_artist[TAGLEN];
+    long long dur_ms;
+    int track, disc, title_tag, tst;
+} scan_row_t;
+static scan_row_t *g_rows;
+static int g_nrows, g_rows_cap;
+static void scan_row_apply(const scan_row_t *row){
     if(g_scan_err) return;
-    char title[TAGLEN],artist[TAGLEN],album[TAGLEN],genre[TAGLEN],album_artist[TAGLEN];
-    int track=0, disc=0, title_tag=0; long long dur_ms=0;
-    int tst = tags_with_provenance(path, fname, title, artist, album, genre, album_artist, &track, &disc, &dur_ms, &title_tag);
-    if(tst==AD_CANCELLED || atomic_load(&g_abort)){ g_scan_err=1; return; }
+    const char *path=row->path, *fname=row->fname;
+    long long dur_ms=row->dur_ms;
+    int track=row->track, disc=row->disc, title_tag=row->title_tag, tst=row->tst;
     if(tst == 0){
         mark_seen(path);
         g_skipped++;
@@ -963,30 +973,24 @@ static void upsert_song(const char *path, const char *fname){
     if(cchk==SQLITE_ROW){ pthread_mutex_lock(&g_mu); g_done++; pthread_mutex_unlock(&g_mu); return; }
     if(cchk!=SQLITE_DONE){ g_scan_err=1; return; }
     if(tst < 0){
-        sqlite3_stmt *chk = NULL; int exists = 0;
-        if(sqlite3_prepare_v2(g_db, "SELECT 1 FROM SONG WHERE PATH=?1 LIMIT 1;", -1, &chk, NULL) != SQLITE_OK){ g_scan_err=1; return; }
-        if(sqlite3_bind_text(chk, 1, path, -1, SQLITE_TRANSIENT) != SQLITE_OK){ sqlite3_finalize(chk); g_scan_err=1; return; }
-        int erc = sqlite3_step(chk);
-        sqlite3_finalize(chk);
-        if(erc == SQLITE_ROW) exists = 1;
-        else if(erc != SQLITE_DONE){ g_scan_err=1; return; }
-        if(exists){
-            sqlite3_stmt *du = NULL;
-            if(sqlite3_prepare_v2(g_db, "UPDATE SONG SET DURATION=?2 WHERE PATH=?1 AND COALESCE(IS_CUE,0)=0 "
-                                        "AND COALESCE(IS_ISO,0)=0;", -1, &du, NULL) != SQLITE_OK){ g_scan_err=1; return; }
-            sqlite3_bind_text(du, 1, path, -1, SQLITE_TRANSIENT);
-            sqlite3_bind_int64(du, 2, (sqlite3_int64)dur_ms);
-            int urc = sqlite3_step(du);
-            sqlite3_finalize(du);
-            if(urc != SQLITE_DONE){ g_scan_err=1; return; }
+        sqlite3_reset(g_has); sqlite3_clear_bindings(g_has);
+        if(sqlite3_bind_text(g_has, 1, path, -1, SQLITE_TRANSIENT) != SQLITE_OK){ g_scan_err=1; return; }
+        int erc = sqlite3_step(g_has);
+        sqlite3_reset(g_has);
+        if(erc != SQLITE_ROW && erc != SQLITE_DONE){ g_scan_err=1; return; }
+        if(erc == SQLITE_ROW){
+            sqlite3_reset(g_durupd); sqlite3_clear_bindings(g_durupd);
+            sqlite3_bind_text(g_durupd, 1, path, -1, SQLITE_TRANSIENT);
+            sqlite3_bind_int64(g_durupd, 2, (sqlite3_int64)dur_ms);
+            if(sqlite3_step(g_durupd) != SQLITE_DONE){ g_scan_err=1; return; }
             pthread_mutex_lock(&g_mu); g_done++; pthread_mutex_unlock(&g_mu);
             return;
         }
     } else {
         sqlite3_reset(g_upd); sqlite3_clear_bindings(g_upd);
-        bind_tags(g_upd, 1, fname, title, album, artist, genre);
+        bind_tags(g_upd, 1, fname, row->title, row->album, row->artist, row->genre);
         sqlite3_bind_text(g_upd, 11, path, -1, SQLITE_TRANSIENT);
-        bind_meta(g_upd, 12, disc, track, album_artist);
+        bind_meta(g_upd, 12, disc, track, row->album_artist);
         sqlite3_bind_int64(g_upd, 16, (sqlite3_int64)dur_ms);
         sqlite3_bind_int(g_upd,17,title_tag);
         if(sqlite3_step(g_upd)!=SQLITE_DONE){ g_scan_err=1; return; }
@@ -997,14 +1001,51 @@ static void upsert_song(const char *path, const char *fname){
     }
     sqlite3_reset(g_ins); sqlite3_clear_bindings(g_ins);
     sqlite3_bind_text(g_ins, 1, path, -1, SQLITE_TRANSIENT);
-    bind_tags(g_ins, 2, fname, title, album, artist, genre);
+    bind_tags(g_ins, 2, fname, row->title, row->album, row->artist, row->genre);
     sqlite3_bind_int64(g_ins, 12, (sqlite3_int64)time(NULL));
-    bind_meta(g_ins, 13, disc, track, album_artist);
+    bind_meta(g_ins, 13, disc, track, row->album_artist);
     sqlite3_bind_int64(g_ins, 17, (sqlite3_int64)dur_ms);
     if(tst<0) sqlite3_bind_null(g_ins,18);
     else sqlite3_bind_int(g_ins,18,title_tag);
     if(sqlite3_step(g_ins)==SQLITE_DONE){ pthread_mutex_lock(&g_mu); g_done++; pthread_mutex_unlock(&g_mu); }
     else g_scan_err=1;
+}
+static void scan_rows_flush(void){
+    if(!g_nrows || g_scan_err) return;
+    if(sqlite3_exec(g_db, "BEGIN IMMEDIATE;", 0,0,0) != SQLITE_OK){ g_scan_err=1; return; }
+    for(int i = 0; i < g_nrows && !g_scan_err && !atomic_load(&g_abort); i++) scan_row_apply(&g_rows[i]);
+    g_nrows = 0;
+    if(g_scan_err || atomic_load(&g_abort)){
+        sqlite3_exec(g_db, "ROLLBACK;", 0,0,0);
+        g_scan_err = 1;
+        return;
+    }
+    if(sqlite3_exec(g_db, "COMMIT;", 0,0,0) != SQLITE_OK){
+        sqlite3_exec(g_db, "ROLLBACK;", 0,0,0);
+        g_scan_err = 1;
+    }
+}
+static void upsert_song(const char *path, const char *fname){
+    if(g_scan_err) return;
+    if(g_nrows >= g_rows_cap){
+        if(g_rows_cap >= SCAN_BATCH){
+            scan_rows_flush();
+            if(g_scan_err) return;
+        }
+        int nc = g_rows_cap ? g_rows_cap * 2 : 16;
+        if(nc > SCAN_BATCH) nc = SCAN_BATCH;
+        void *p = realloc(g_rows, (size_t)nc * sizeof *g_rows);
+        if(!p){ g_scan_err=1; return; }
+        g_rows = p; g_rows_cap = nc;
+    }
+    scan_row_t *row = &g_rows[g_nrows];
+    snprintf(row->path, sizeof row->path, "%s", path);
+    snprintf(row->fname, sizeof row->fname, "%s", fname);
+    row->dur_ms = 0; row->track = 0; row->disc = 0; row->title_tag = 0;
+    row->tst = tags_with_provenance(path, fname, row->title, row->artist, row->album, row->genre,
+                                    row->album_artist, &row->track, &row->disc, &row->dur_ms, &row->title_tag);
+    if(row->tst == AD_CANCELLED || atomic_load(&g_abort)){ g_scan_err=1; return; }
+    g_nrows++;
 }
 
 #define CUE_MAX_BYTES  (256 * 1024)
@@ -1155,7 +1196,13 @@ static int db_exec_path(const char *sql, const char *path, const char *extra){
     sqlite3_finalize(s);
     return (rc == SQLITE_DONE || rc == SQLITE_ROW) ? 0 : -1;
 }
-static int cue_write_file(const cue_sheet_t *cs, const cue_file_t *f, const char *audio){
+static int step_path(sqlite3_stmt *s, const char *path){
+    sqlite3_reset(s); sqlite3_clear_bindings(s);
+    if(sqlite3_bind_text(s, 1, path, -1, SQLITE_TRANSIENT) != SQLITE_OK) return -1;
+    return sqlite3_step(s) == SQLITE_DONE ? 0 : -1;
+}
+static int cue_write_file(const cue_sheet_t *cs, const cue_file_t *f, const char *audio,
+                          const char *album, const char *artist, const char *genre, long long dur){
     if(f->ntr < 1) return 0;
     const cue_track_t *tr = cs->tr + f->first;
     { sqlite3_stmt *q = NULL; int claimed = 0;
@@ -1165,10 +1212,6 @@ static int cue_write_file(const cue_sheet_t *cs, const cue_file_t *f, const char
       if(rc == SQLITE_ROW) claimed = 1; else if(rc != SQLITE_DONE) return -1;
       if(claimed) return 0; }
     const char *base = strrchr(audio, '/'); base = base ? base + 1 : audio;
-    char title[TAGLEN], artist[TAGLEN], album[TAGLEN], genre[TAGLEN], aa[TAGLEN]; int trk = 0, disc = 0; long long dur = 0;
-    int tst = tags_from_file(audio, base, title, artist, album, genre, aa, &trk, &disc, &dur);
-    if(tst == 0 || dur <= 0) return 0;
-    if(has_ext(audio, ".m4b")) return 0;
     { sqlite3_stmt *sh = NULL; int shape = -1;
       if(sqlite3_prepare_v2(g_db, "SELECT EXISTS(SELECT 1 FROM SONG WHERE PATH=?1 AND COALESCE(IS_CUE,0)=1) AND "
             "EXISTS(SELECT 1 FROM SONG WHERE PATH=?1 AND COALESCE(IS_CUE,0)=0 AND COALESCE(IS_ISO,0)=0) AND NOT "
@@ -1286,7 +1329,20 @@ static void cue_process(const char *cue_path, cue_sheet_t *cs){
     for(int i = 0; i < cs->nfiles && !g_scan_err; i++){
         char audio[MAXPATH];
         if(!cue_backing(cue_path, cs->f[i].name, audio, sizeof audio)) continue;
-        if(cue_write_file(cs, &cs->f[i], audio) < 0) g_scan_err = 1;
+        const char *base = strrchr(audio, '/'); base = base ? base + 1 : audio;
+        char title[TAGLEN], artist[TAGLEN], album[TAGLEN], genre[TAGLEN], aa[TAGLEN];
+        int trk = 0, disc = 0; long long dur = 0;
+        int tst = tags_from_file(audio, base, title, artist, album, genre, aa, &trk, &disc, &dur);
+        if(tst == AD_CANCELLED || atomic_load(&g_abort)){ g_scan_err = 1; return; }
+        if(tst == 0 || dur <= 0 || has_ext(audio, ".m4b")) continue;
+        if(sqlite3_exec(g_db, "BEGIN IMMEDIATE;", 0,0,0) != SQLITE_OK){ g_scan_err = 1; return; }
+        int wr = cue_write_file(cs, &cs->f[i], audio, album, artist, genre, dur);
+        if(wr < 0 || g_scan_err || atomic_load(&g_abort)){
+            g_scan_err = 1; sqlite3_exec(g_db, "ROLLBACK;", 0,0,0); return;
+        }
+        if(sqlite3_exec(g_db, "COMMIT;", 0,0,0) != SQLITE_OK){
+            g_scan_err = 1; sqlite3_exec(g_db, "ROLLBACK;", 0,0,0); return;
+        }
     }
 }
 static void cue_finish(void){
@@ -1318,17 +1374,29 @@ static void cue_finish(void){
     }
     sqlite3_finalize(q);
     if(rc != SQLITE_DONE){ free(gone); g_scan_err = 1; return; }
+    sqlite3_stmt *gr = NULL, *gd = NULL, *gc = NULL;
+    if(sqlite3_prepare_v2(g_db, "UPDATE SONG SET IS_CUE=0,TRACK=0,DISC=0,OFFSET=0,ALBUM_ARTIST_CODE=0 WHERE ID=(SELECT MIN(ID) FROM SONG WHERE PATH=?1 "
+                               "AND COALESCE(IS_CUE,0)=1) AND NOT EXISTS (SELECT 1 FROM SONG WHERE PATH=?1 AND COALESCE(IS_CUE,0)=0 "
+                               "AND COALESCE(IS_ISO,0)=0);", -1, &gr, NULL) != SQLITE_OK
+       || sqlite3_prepare_v2(g_db, "DELETE FROM SONG WHERE PATH=?1 AND COALESCE(IS_CUE,0)=1;", -1, &gd, NULL) != SQLITE_OK
+       || sqlite3_prepare_v2(g_db, "DELETE FROM DISKOS_CUE_FILES WHERE PATH=?1;", -1, &gc, NULL) != SQLITE_OK){
+        sqlite3_finalize(gr); sqlite3_finalize(gd); sqlite3_finalize(gc);
+        free(gone); g_scan_err = 1; return;
+    }
     for(int i = 0; i < ng && !g_scan_err; i++){
         if(atomic_load(&g_abort)){ g_scan_err = 1; break; }
-        if(db_exec_path("UPDATE SONG SET IS_CUE=0,TRACK=0,DISC=0,OFFSET=0,ALBUM_ARTIST_CODE=0 WHERE ID=(SELECT MIN(ID) FROM SONG WHERE PATH=?1 "
-                        "AND COALESCE(IS_CUE,0)=1) AND NOT EXISTS (SELECT 1 FROM SONG WHERE PATH=?1 AND COALESCE(IS_CUE,0)=0 "
-                        "AND COALESCE(IS_ISO,0)=0);", gone[i], NULL) != 0
-           || db_exec_path("DELETE FROM SONG WHERE PATH=?1 AND COALESCE(IS_CUE,0)=1;", gone[i], NULL) != 0
-           || db_exec_path("DELETE FROM DISKOS_CUE_FILES WHERE PATH=?1;", gone[i], NULL) != 0){ g_scan_err = 1; break; }
+        if(sqlite3_exec(g_db, "BEGIN IMMEDIATE;", 0,0,0) != SQLITE_OK){ g_scan_err = 1; break; }
+        if(step_path(gr, gone[i]) || step_path(gd, gone[i]) || step_path(gc, gone[i])){
+            sqlite3_exec(g_db, "ROLLBACK;", 0,0,0); g_scan_err = 1; break;
+        }
+        if(sqlite3_exec(g_db, "COMMIT;", 0,0,0) != SQLITE_OK){
+            sqlite3_exec(g_db, "ROLLBACK;", 0,0,0); g_scan_err = 1; break;
+        }
         struct stat st;
         const char *b = strrchr(gone[i], '/');
         if(lstat(gone[i], &st) == 0 && S_ISREG(st.st_mode) && b && is_audio(b + 1)) upsert_song(gone[i], b + 1);
     }
+    sqlite3_finalize(gr); sqlite3_finalize(gd); sqlite3_finalize(gc);
     free(gone);
 }
 
@@ -1501,7 +1569,16 @@ static void iso_finish(void){
     if(!d){ if(g_nisos) g_scan_err = 1; return; }
     for(int i = 0; i < g_nisos && !g_scan_err && !atomic_load(&g_abort); i++){
         int r = iso_parse(g_isos[i], d);
-        if(r > 0) iso_write(g_isos[i], d);
+        if(r > 0){
+            if(sqlite3_exec(g_db, "BEGIN IMMEDIATE;", 0,0,0) != SQLITE_OK){ g_scan_err = 1; break; }
+            iso_write(g_isos[i], d);
+            if(g_scan_err || atomic_load(&g_abort)){
+                g_scan_err = 1; sqlite3_exec(g_db, "ROLLBACK;", 0,0,0); break;
+            }
+            if(sqlite3_exec(g_db, "COMMIT;", 0,0,0) != SQLITE_OK){
+                g_scan_err = 1; sqlite3_exec(g_db, "ROLLBACK;", 0,0,0); break;
+            }
+        }
         else if(r < 0) g_prune_blocked = 1;
         else {
             pthread_mutex_lock(&g_mu); g_done++; pthread_mutex_unlock(&g_mu);
@@ -1618,23 +1695,28 @@ static void *scan_thread(void *arg){
     }
     if(sqlite3_open_v2(DB_PATH,&g_db,SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE|SQLITE_OPEN_FULLMUTEX,NULL)==SQLITE_OK){
         sqlite3_busy_handler(g_db, scan_busy, NULL);
-        int in_txn = (sqlite3_exec(g_db,"BEGIN IMMEDIATE;",0,0,0)==SQLITE_OK);
-        if(!in_txn) g_scan_err = 1;
-        if(in_txn){
+        int schema_txn = (sqlite3_exec(g_db,"BEGIN IMMEDIATE;",0,0,0)==SQLITE_OK);
+        if(!schema_txn) g_scan_err = 1;
+        if(schema_txn){
         sqlite3_exec(g_db, SCHEMA_SONG, 0,0,0);
         sqlite3_exec(g_db, "ALTER TABLE SONG ADD COLUMN IS_M3U INT DEFAULT 0;", 0,0,0);
         sqlite3_exec(g_db, "ALTER TABLE SONG ADD COLUMN M3U_PATH TEXT DEFAULT '';", 0,0,0);
         sqlite3_exec(g_db, "ALTER TABLE SONG ADD COLUMN ACCENT INTEGER DEFAULT 0;", 0,0,0);
         sqlite3_exec(g_db, "ALTER TABLE SONG ADD COLUMN TITLE_TAG INTEGER;", 0,0,0);
         sqlite3_exec(g_db, "CREATE INDEX IF NOT EXISTS diskos_song_path ON SONG(PATH);", 0,0,0);
+        sqlite3_exec(g_db,"CREATE TABLE IF NOT EXISTS BOOKS (ID INTEGER PRIMARY KEY autoincrement,"
+            "PATH TEXT UNIQUE, NAME TEXT, TITLE TEXT, ARTIST TEXT, ALBUM TEXT, GENRE TEXT,"
+            "DURATION BIGINT, ADD_TIME INT8);",0,0,0);
         if(!song_has_col(g_db,"IS_M3U") || !song_has_col(g_db,"M3U_PATH") || !song_has_col(g_db,"ACCENT") || !song_has_col(g_db,"TITLE_TAG")){
             g_scan_err = 1;
             fprintf(stderr, "scanner: SONG schema migration incomplete -> keeping existing library\n");
         }
+        else if(sqlite3_exec(g_db,"COMMIT;",0,0,0)!=SQLITE_OK) g_scan_err = 1;
+        if(g_scan_err) sqlite3_exec(g_db,"ROLLBACK;",0,0,0);
         }
         int decided = 0;
-        g_ins=NULL; g_upd=NULL; g_seen=NULL; g_cuechk=NULL; g_bookok=NULL; g_durok=NULL;
-        if(in_txn && !g_scan_err && sqlite3_prepare_v2(g_db, INS_SONG, -1, &g_ins,  NULL)==SQLITE_OK
+        g_ins=NULL; g_upd=NULL; g_seen=NULL; g_cuechk=NULL; g_bookok=NULL; g_durok=NULL; g_has=NULL; g_durupd=NULL;
+        if(!g_scan_err && sqlite3_prepare_v2(g_db, INS_SONG, -1, &g_ins,  NULL)==SQLITE_OK
            && sqlite3_prepare_v2(g_db, UPD_SONG, -1, &g_upd,  NULL)==SQLITE_OK
            && sqlite3_prepare_v2(g_db, CUE_CHECK, -1, &g_cuechk, NULL)==SQLITE_OK
            && sqlite3_exec(g_db, SEEN_DDL, 0,0,0)==SQLITE_OK
@@ -1642,38 +1724,42 @@ static void *scan_thread(void *arg){
            && sqlite3_exec(g_db, BOOKOK_DDL, 0,0,0)==SQLITE_OK
            && sqlite3_prepare_v2(g_db, BOOKOK_INS, -1, &g_bookok, NULL)==SQLITE_OK
            && sqlite3_exec(g_db, DUROK_DDL, 0,0,0)==SQLITE_OK
-           && sqlite3_prepare_v2(g_db, DUROK_INS, -1, &g_durok, NULL)==SQLITE_OK){
+           && sqlite3_prepare_v2(g_db, DUROK_INS, -1, &g_durok, NULL)==SQLITE_OK
+           && sqlite3_prepare_v2(g_db, HAS_PATH, -1, &g_has, NULL)==SQLITE_OK
+           && sqlite3_prepare_v2(g_db, UPD_DUR, -1, &g_durupd, NULL)==SQLITE_OK){
             {
                 g_skipped=0; g_prune_blocked=0;
-                sqlite3_exec(g_db,"CREATE TABLE IF NOT EXISTS BOOKS (ID INTEGER PRIMARY KEY autoincrement,"
-                    "PATH TEXT UNIQUE, NAME TEXT, TITLE TEXT, ARTIST TEXT, ALBUM TEXT, GENRE TEXT,"
-                    "DURATION BIGINT, ADD_TIME INT8);",0,0,0);
                 sqlite3_exec(g_db,"DELETE FROM seen;",0,0,0);
                 sqlite3_exec(g_db,"DELETE FROM book_ok;",0,0,0);
                 g_ncues = 0; g_nisos = 0;
                 walk(SCAN_ROOT, 0);
+                scan_rows_flush();
                 if(!g_scan_err) cue_finish();
+                scan_rows_flush();
                 if(!g_scan_err) iso_finish();
                 pthread_mutex_lock(&g_mu); found = g_done; pthread_mutex_unlock(&g_mu);
                 fprintf(stderr,"scanner: merged %d songs, skipped %d unreadable file(s), scan_err=%d\n",
                         found, g_skipped, g_scan_err);
                 if(found > 0 && !g_scan_err && !atomic_load(&g_abort) && scan_root_ready()){
                     static const char *DEL_ABSENT =
-                        "DELETE FROM SONG WHERE (lower(PATH) LIKE '%.mp3' OR lower(PATH) LIKE '%.flac'"
-                        " OR lower(PATH) LIKE '%.wav' OR lower(PATH) LIKE '%.m4a' OR lower(PATH) LIKE '%.m4b'"
-                        " OR lower(PATH) LIKE '%.aac' OR lower(PATH) LIKE '%.ogg' OR lower(PATH) LIKE '%.ape'"
-                        " OR lower(PATH) LIKE '%.aif' OR lower(PATH) LIKE '%.aiff' OR lower(PATH) LIKE '%.wma'"
-                        " OR lower(PATH) LIKE '%.dsf' OR lower(PATH) LIKE '%.dff' OR lower(PATH) LIKE '%.dts' OR lower(PATH) LIKE '%.iso'"
-                        " OR lower(PATH) LIKE '%.opus' OR lower(PATH) LIKE '%.oga')"
+                        "DELETE FROM SONG WHERE (PATH LIKE '%.mp3' OR PATH LIKE '%.flac'"
+                        " OR PATH LIKE '%.wav' OR PATH LIKE '%.m4a' OR PATH LIKE '%.m4b'"
+                        " OR PATH LIKE '%.aac' OR PATH LIKE '%.ogg' OR PATH LIKE '%.ape'"
+                        " OR PATH LIKE '%.aif' OR PATH LIKE '%.aiff' OR PATH LIKE '%.wma'"
+                        " OR PATH LIKE '%.dsf' OR PATH LIKE '%.dff' OR PATH LIKE '%.dts' OR PATH LIKE '%.iso'"
+                        " OR PATH LIKE '%.opus' OR PATH LIKE '%.oga')"
                         " AND PATH LIKE '" SCAN_ROOT "/%' "
                         "AND PATH NOT IN (SELECT PATH FROM seen);";
-                    int del_ok = (g_prune_blocked) ? 1
-                                                   : (sqlite3_exec(g_db,DEL_ABSENT,0,0,0)==SQLITE_OK);
+                    int prune_txn = (sqlite3_exec(g_db,"BEGIN IMMEDIATE;",0,0,0)==SQLITE_OK);
+                    int del_ok = 0;
+                    if(prune_txn)
+                        del_ok = (g_prune_blocked) ? 1 : (sqlite3_exec(g_db,DEL_ABSENT,0,0,0)==SQLITE_OK);
+                    else g_scan_err = 1;
                     if(del_ok && DISKOS_AUDIOBOOKS){
                         int r = sqlite3_exec(g_db,
                             "INSERT INTO BOOKS(PATH,NAME,TITLE,ARTIST,ALBUM,GENRE,DURATION,ADD_TIME) "
                             "SELECT PATH,NAME,TITLE,ARTIST,ALBUM,GENRE,DURATION,ADD_TIME FROM SONG "
-                            "WHERE lower(PATH) LIKE '%.m4b' AND PATH IN (SELECT PATH FROM seen) "
+                            "WHERE PATH LIKE '%.m4b' AND PATH IN (SELECT PATH FROM seen) "
                             "AND COALESCE(IS_CUE,0)=0 AND COALESCE(IS_ISO,0)=0 "
                             "ON CONFLICT(PATH) DO UPDATE SET "
                             "NAME=excluded.NAME,TITLE=excluded.TITLE,ARTIST=excluded.ARTIST,"
@@ -1685,7 +1771,7 @@ static void *scan_thread(void *arg){
                             "WHERE PATH IN (SELECT PATH FROM book_dur_ok) AND EXISTS (SELECT 1 FROM SONG S WHERE "
                             "S.PATH=BOOKS.PATH AND COALESCE(S.IS_CUE,0)=0 AND COALESCE(S.IS_ISO,0)=0);",0,0,0)==SQLITE_OK
                           && sqlite3_exec(g_db,
-                            "DELETE FROM SONG WHERE lower(PATH) LIKE '%.m4b' AND PATH IN (SELECT PATH FROM seen) "
+                            "DELETE FROM SONG WHERE PATH LIKE '%.m4b' AND PATH IN (SELECT PATH FROM seen) "
                             "AND COALESCE(IS_CUE,0)=0 AND COALESCE(IS_ISO,0)=0;",0,0,0)==SQLITE_OK;
                         if(r && !g_prune_blocked)
                             r = sqlite3_exec(g_db,
@@ -1694,19 +1780,20 @@ static void *scan_thread(void *arg){
                     }
                     int go = 0;
                     scan_decide(del_ok, &go); decided = 1;
-                    if(go) ok = (sqlite3_exec(g_db,"COMMIT;",0,0,0)==SQLITE_OK);
-                    else ok = 0;
+                    if(prune_txn && go) ok = (sqlite3_exec(g_db,"COMMIT;",0,0,0)==SQLITE_OK);
+                    if(prune_txn && !ok) sqlite3_exec(g_db,"ROLLBACK;",0,0,0);
                 }
             }
         }
         if(!decided){ int go_; scan_decide(0, &go_); }
-        if(in_txn && !ok) sqlite3_exec(g_db,"ROLLBACK;",0,0,0);
         sqlite3_finalize(g_ins);  g_ins=NULL;
         sqlite3_finalize(g_upd);  g_upd=NULL;
         sqlite3_finalize(g_cuechk); g_cuechk=NULL;
         sqlite3_finalize(g_seen); g_seen=NULL;
         sqlite3_finalize(g_bookok); g_bookok=NULL;
         sqlite3_finalize(g_durok); g_durok=NULL;
+        sqlite3_finalize(g_has); g_has=NULL;
+        sqlite3_finalize(g_durupd); g_durupd=NULL;
     }
     if(ok) ipc_note_library_commit();
     sqlite3_close(g_db); g_db=NULL;
@@ -1717,6 +1804,9 @@ static void *scan_thread(void *arg){
     g_total = ok ? g_done : 0;
     g_active=0; g_finished_seq++;
     pthread_mutex_unlock(&g_mu);
+    free(g_rows); g_rows=NULL; g_nrows=0; g_rows_cap=0;
+    free(g_ogg_pkt); g_ogg_pkt=NULL;
+    ad_scratch_release();
     sd_io_end();
         return NULL;
 }

@@ -20,6 +20,7 @@
 #include <sys/resource.h>
 #include <sys/statvfs.h>
 #include <sys/wait.h>
+#include <poll.h>
 
 const ota_paths_t OTA_DEV = {
     "/usr/data/updates", "/etc/diskos-ota/root.pub.pem", "/etc/diskos-ota/epochs", "/etc/diskos-ota/diskos-verify.sh",
@@ -144,7 +145,12 @@ int ota_ver_cmp(const char *a, int a_v, const char *b, int b_v){
     return 0;
 }
 
-static int run_capture(char *const argv[], int use_path, int merge_err, char *buf, size_t cap, size_t *got, int *capped){
+static long long ota_mono_ms(void){
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+static int run_capture(char *const argv[], int use_path, int merge_err, char *buf, size_t cap, size_t *got, int *capped, int timeout_ms){
     int pfd[2];
     *got = 0; *capped = 0;
     if(pipe(pfd) != 0) return -1;
@@ -161,13 +167,25 @@ static int run_capture(char *const argv[], int use_path, int merge_err, char *bu
         _exit(127);
     }
     close(pfd[1]);
+    long long deadline = timeout_ms > 0 ? ota_mono_ms() + timeout_ms : 0;
+    int timed_out = 0;
     while(*got < cap){
+        if(deadline > 0){
+            long long left = deadline - ota_mono_ms();
+            if(left <= 0){ timed_out = 1; break; }
+            struct pollfd pf = { pfd[0], POLLIN, 0 };
+            int pr = poll(&pf, 1, left > 1000 ? 1000 : (int)left);
+            if(pr < 0 && errno == EINTR) continue;
+            if(pr == 0) continue;
+            if(pr < 0) break;
+        }
         ssize_t r = read(pfd[0], buf + *got, cap - *got);
         if(r < 0 && errno == EINTR) continue;
         if(r <= 0) break;
         *got += (size_t)r;
     }
     if(*got >= cap){ *capped = 1; killpg(p, SIGKILL); kill(p, SIGKILL); }
+    else if(timed_out){ killpg(p, SIGKILL); kill(p, SIGKILL); }
     close(pfd[0]);
     int st = 0, waited = 0;
     while(!waited){ if(waitpid(p, &st, 0) >= 0) waited = 1; else if(errno != EINTR) break; }
@@ -179,9 +197,9 @@ int ota_fetch_release(const ota_paths_t *p, char *tag, size_t n, int *has_bundle
     if(has_bundle) *has_bundle = 0;
     char *buf = malloc(OTA_JSON_CAP + 1);
     if(!buf) return -1;
-    char *argv[] = { "wget", "-qO-", "-T", "12", (char *)p->latest_url, NULL };
+    char *argv[] = { "wget", "-qO-", "-T", "12", "-t", "1", (char *)p->latest_url, NULL };
     size_t got; int capped;
-    int rc = run_capture(argv, 1, 0, buf, OTA_JSON_CAP + 1, &got, &capped);
+    int rc = run_capture(argv, 1, 0, buf, OTA_JSON_CAP + 1, &got, &capped, 20000);
     int ok = -1;
     if(rc == 0 && !capped && sys_parse_tag(buf, tag, n) == 0){
         ok = 0;
@@ -206,10 +224,10 @@ int ota_wifi_down(const ota_paths_t *p){
 
 enum { OTA_RUN_MAX = 1024 };
 static int read_file(const char *path, char *buf, size_t n){
-    struct stat st;
-    if(lstat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0 || (size_t)st.st_size >= n) return -1;
-    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if(fd < 0) return -1;
+    struct stat st;
+    if(fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0 || (size_t)st.st_size >= n){ close(fd); return -1; }
     ssize_t r = read(fd, buf, n - 1);
     close(fd);
     if(r < 0) return -1;
@@ -488,7 +506,7 @@ int ota_stage(const ota_paths_t *p, const char *running, const char *tag, ota_pr
     char ui[80], out[512]; size_t got; int capped;
     snprintf(ui, sizeof ui, "%s/mq_ui", ipath);
     char *vargv[] = { "/bin/sh", (char *)p->verifier, (char *)p->rootpub, kep, uep, ipath, ui, NULL };
-    int vrc = run_capture(vargv, 0, 1, out, sizeof out, &got, &capped);
+    int vrc = run_capture(vargv, 0, 1, out, sizeof out, &got, &capped, 0);
     if(vrc != 0 || capped) return fin(ufd, ifd, (vrc == 1 && !capped) ? reject_class(out) : OTA_E_BAD);
     char ver[40], ep[16];
     if(strncmp(out, "OK ", 3) != 0 || tok(out, "version", ver, sizeof ver) != 0 || tok(out, "epoch", ep, sizeof ep) != 0 || !all_digits(ep, 18)) return fin(ufd, ifd, OTA_E_BAD);

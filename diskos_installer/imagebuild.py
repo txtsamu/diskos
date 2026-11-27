@@ -1229,7 +1229,8 @@ def build_image(stock_squashfs, ui_binary, variant, out_bin, workdir, rep=None, 
             f.truncate(IMG_SIZE)
 
         import hashlib as _h
-        md5 = _h.md5(open(out_bin, "rb").read()).hexdigest()
+        with open(out_bin, "rb") as fh:
+            md5 = _h.md5(fh.read()).hexdigest()
         rep.ok(f"image built: {out_bin} ({os.path.getsize(out_bin)} bytes) md5={md5}")
         return out_bin
 

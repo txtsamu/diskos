@@ -56,10 +56,13 @@ static int run_cap(const char *cmd, char *out, int cap){
 
 #define BT_STUCK_MAX 8
 static pid_t g_bt_stuck[BT_STUCK_MAX];
+static pthread_mutex_t g_bt_stuck_mu = PTHREAD_MUTEX_INITIALIZER;
 
 static void bt_reap_stuck(void){
+    pthread_mutex_lock(&g_bt_stuck_mu);
     for(int i = 0; i < BT_STUCK_MAX; i++)
         if(g_bt_stuck[i] > 0 && waitpid(g_bt_stuck[i], NULL, WNOHANG) != 0) g_bt_stuck[i] = 0;
+    pthread_mutex_unlock(&g_bt_stuck_mu);
 }
 
 static int run_cap_bounded(const char *cmd, char *out, int cap, int timeout_ms){
@@ -67,12 +70,21 @@ static int run_cap_bounded(const char *cmd, char *out, int cap, int timeout_ms){
     if(cap < 1) return 0;
     bt_reap_stuck();
     int slot = -1;
-    for(int i = 0; i < BT_STUCK_MAX; i++) if(g_bt_stuck[i] <= 0){ slot = i; break; }
+    pthread_mutex_lock(&g_bt_stuck_mu);
+    for(int i = 0; i < BT_STUCK_MAX; i++) if(g_bt_stuck[i] == 0){ g_bt_stuck[i] = -2; slot = i; break; }
+    pthread_mutex_unlock(&g_bt_stuck_mu);
     if(slot < 0) return 0;
     int fds[2];
-    if(pipe(fds) != 0) return 0;
+    if(pipe(fds) != 0){
+        pthread_mutex_lock(&g_bt_stuck_mu); g_bt_stuck[slot] = 0; pthread_mutex_unlock(&g_bt_stuck_mu);
+        return 0;
+    }
     pid_t pid = fork();
-    if(pid < 0){ close(fds[0]); close(fds[1]); return 0; }
+    if(pid < 0){
+        close(fds[0]); close(fds[1]);
+        pthread_mutex_lock(&g_bt_stuck_mu); g_bt_stuck[slot] = 0; pthread_mutex_unlock(&g_bt_stuck_mu);
+        return 0;
+    }
     if(pid == 0){
         close(fds[0]);
         dup2(fds[1], 1);
@@ -101,10 +113,13 @@ static int run_cap_bounded(const char *cmd, char *out, int cap, int timeout_ms){
     kill(-pid, SIGKILL);
     kill(pid, SIGKILL);
     for(int i = 0; i < 20; i++){
-        if(waitpid(pid, NULL, WNOHANG) != 0) return n;
+        if(waitpid(pid, NULL, WNOHANG) != 0){
+            pthread_mutex_lock(&g_bt_stuck_mu); g_bt_stuck[slot] = 0; pthread_mutex_unlock(&g_bt_stuck_mu);
+            return n;
+        }
         usleep(5000);
     }
-    g_bt_stuck[slot] = pid;
+    pthread_mutex_lock(&g_bt_stuck_mu); g_bt_stuck[slot] = pid; pthread_mutex_unlock(&g_bt_stuck_mu);
     return n;
 }
 int ui_run_cap_bounded(const char *cmd, char *out, int cap, int timeout_ms){ return run_cap_bounded(cmd, out, cap, timeout_ms); }

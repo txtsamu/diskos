@@ -35,13 +35,18 @@ const char *tr(const char *en){
 int i18n_needs_fallback_font(void){ return i18n_lang() != LANG_EN; }
 
 const char *tr_sym(const char *sym, const char *en){
-    static char *ring[4]; static unsigned at;
+    static char *ring[4]; static size_t cap[4]; static unsigned at;
     const char *prefix = sym ? sym : "";
     const char *word = tr(en);
     size_t n = strlen(prefix) + 2 + strlen(word) + 1;
-    char *b = realloc(ring[at & 3], n);
-    if(!b) return word;
-    ring[at++ & 3] = b;
+    unsigned slot = at & 3;
+    if(cap[slot] < n){
+        char *b = realloc(ring[slot], n);
+        if(!b) return word;
+        ring[slot] = b; cap[slot] = n;
+    }
+    char *b = ring[slot];
+    at++;
     snprintf(b, n, "%s  %s", prefix, word);
     return b;
 }

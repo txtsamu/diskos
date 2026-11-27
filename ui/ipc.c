@@ -414,6 +414,22 @@ static void parse_frame(const char*buf,int n){
 static char  *g_rxbuf = NULL;
 static size_t g_rxbufsz = 0;
 
+static unsigned g_retry_ms;
+static uint32_t g_retry_rand = 0x9e3779b9u;
+static unsigned retry_delay_ms(void){
+    unsigned base = g_retry_ms ? g_retry_ms * 2 : 50;
+    if(base > 2000) base = 2000;
+    g_retry_ms = base;
+    g_retry_rand ^= g_retry_rand << 13;
+    g_retry_rand ^= g_retry_rand >> 17;
+    g_retry_rand ^= g_retry_rand << 5;
+    unsigned jitter = base / 4;
+    unsigned d = base - jitter + (g_retry_rand % (2 * jitter + 1));
+    return d > 2000 ? 2000 : d;
+}
+static void retry_wait(void){ usleep(retry_delay_ms() * 1000u); }
+static void retry_reset(void){ g_retry_ms = 0; }
+
 static int rx_do_reopen(void){
     pthread_mutex_lock(&g_recov_mu); g_rx_reopen = 0; pthread_mutex_unlock(&g_recov_mu);
     mqd_t nw = mq_open("/ui", O_RDONLY);
@@ -451,14 +467,17 @@ static void *ipc_thread(void*arg){
     (void)arg;
     for(;;){
         pthread_mutex_lock(&g_recov_mu); int want = g_rx_reopen; pthread_mutex_unlock(&g_recov_mu);
-        if(want) rx_do_reopen();
+        if(want){
+            if(rx_do_reopen() != 0){ retry_wait(); continue; }
+            retry_reset();
+        }
         struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); ts.tv_sec += 1;
         ssize_t n = mq_timedreceive(g_rx, g_rxbuf, g_rxbufsz, NULL, &ts);
-        if(n>=0){ pthread_mutex_lock(&g_recov_mu); g_rx_frames++; pthread_mutex_unlock(&g_recov_mu); parse_frame(g_rxbuf,(int)n); }
-        else if(errno==ETIMEDOUT) continue;
-        else if(errno==EINTR) continue;
-        else if(errno==EBADF){ if(rx_do_reopen()!=0) usleep(50000); }
-        else usleep(50000);
+        if(n>=0){ retry_reset(); pthread_mutex_lock(&g_recov_mu); g_rx_frames++; pthread_mutex_unlock(&g_recov_mu); parse_frame(g_rxbuf,(int)n); }
+        else if(errno==ETIMEDOUT) { retry_reset(); continue; }
+        else if(errno==EINTR) { retry_reset(); continue; }
+        else if(errno==EBADF){ if(rx_do_reopen()!=0) retry_wait(); else retry_reset(); }
+        else retry_wait();
     }
     return 0;
 }

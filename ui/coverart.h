@@ -29,9 +29,6 @@ coverart_event_t coverart_poll(const char *want_key, int online_art, coverart_jo
 int  coverart_online_ready(const char *track, int online_art);
 int  coverart_accent(const char *track);
 
-void coverart_decode_lock(void);
-void coverart_decode_unlock(void);
-
 void coverart_prewarm_start(void);
 void coverart_prewarm_mode(int m);
 int  coverart_prewarm_enqueue(const char *path);

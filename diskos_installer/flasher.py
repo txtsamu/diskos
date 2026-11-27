@@ -333,7 +333,8 @@ def _writer_descriptor(writer_path):
     """(nlogblocks, blob_schema) of the pinned production writer, or None if the file is not exactly it."""
     import hashlib
     try:
-        data = open(writer_path, "rb").read()
+        with open(writer_path, "rb") as f:
+            data = f.read()
     except OSError:
         return None
     if hashlib.sha256(data).hexdigest() != WRITER_SHA256:
@@ -426,12 +427,13 @@ def _flash(image_path, target_ver, log_path, rep, launched, completed):
     rep.phase("Flashing (mask-ROM) - about 20 minutes", destructive=True)
     rep.warning("Do NOT disconnect the device or let the host sleep during the flash.")
 
-    logf = open(log_path, "w") if log_path else open(os.path.join(tmp, "flash.log"), "w")
-    rep.indeterminate(True, note="flashing (scan -> erase -> program -> verify -> retry)",
-                      expect_secs=FLASH_EXPECT_SECS)
     proc = None
+    logf = None
     try:
         try:
+            logf = open(log_path, "w") if log_path else open(os.path.join(tmp, "flash.log"), "w")
+            rep.indeterminate(True, note="flashing (scan -> erase -> program -> verify -> retry)",
+                              expect_secs=FLASH_EXPECT_SECS)
             with _sleep_inhibited(rep):
                 child_kw = {"target_ver": target_ver} if platform_probe.host()[0] == "windows" else {}
                 proc = _start_child(cmd, **child_kw, stdout=logf, stderr=subprocess.STDOUT,
@@ -454,10 +456,15 @@ def _flash(image_path, target_ver, log_path, rep, launched, completed):
                     _kill_flasher()
                     raise
         finally:
-            if isinstance(proc, _WindowsChild):
-                proc.close()
-            rep.indeterminate(False)
-            logf.close()
+            try:
+                if isinstance(proc, _WindowsChild):
+                    proc.close()
+            finally:
+                try:
+                    if logf is not None:
+                        logf.close()
+                finally:
+                    rep.indeterminate(False)
 
         rep.log(f"usbboot exit={rc}")
         if not os.path.exists(dbg):
@@ -582,6 +589,10 @@ class _sleep_inhibited:
             except Exception:
                 try:
                     self.proc.kill()
+                except Exception:
+                    pass
+                try:
+                    self.proc.wait(timeout=5)
                 except Exception:
                     pass
         return False

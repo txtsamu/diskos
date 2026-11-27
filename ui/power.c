@@ -5,6 +5,7 @@
 #include "cardclose.h"
 #include <stdio.h>
 #include <string.h>
+#include <errno.h>
 #include "sysconfig.h"
 #include "vbus.h"
 #include "bootlog.h"
@@ -192,11 +193,18 @@ void power_startup_mirror(void){
 }
 
 static pid_t g_sync_pid;
+static pid_t g_sync_lost;
+static void sync_reap_lost(void){
+    if(g_sync_lost <= 0) return;
+    pid_t w = waitpid(g_sync_lost, NULL, WNOHANG);
+    if(w == g_sync_lost || (w < 0 && errno == ECHILD)) g_sync_lost = 0;
+}
 static void real_quiesce_begin(void *c){ (void)c; sd_quiesce_begin(); scanner_abort(); art_kill_all(); }
 static int  real_drained(void *c){ (void)c; return sd_drained(); }
 static void real_quiesce_end(void *c){ (void)c; sd_quiesce_end(); }
 static int  real_sync_start(void *c){
     (void)c;
+    sync_reap_lost();
     pid_t p = 0;
     char *argv[] = { "sync", NULL };
     if(command_spawn(&p, argv) != 0 || p <= 0) return -1;
@@ -204,6 +212,8 @@ static int  real_sync_start(void *c){
 }
 static int  real_sync_poll(void *c){
     (void)c; int st = 0;
+    sync_reap_lost();
+    if(g_sync_pid <= 0) return -1;
     pid_t w = waitpid(g_sync_pid, &st, WNOHANG);
     if(w == 0) return 0;
     g_sync_pid = 0;
@@ -211,7 +221,16 @@ static int  real_sync_poll(void *c){
 }
 static void real_sync_kill(void *c){
     (void)c;
-    if(g_sync_pid > 0){ kill(-g_sync_pid, SIGKILL); kill(g_sync_pid, SIGKILL); waitpid(g_sync_pid, NULL, WNOHANG); }
+    pid_t p = g_sync_pid;
+    if(p <= 0) return;
+    sync_reap_lost();
+    kill(-p, SIGKILL); kill(p, SIGKILL);
+    for(int i = 0; i < 100; i++){
+        pid_t w = waitpid(p, NULL, WNOHANG);
+        if(w == p || (w < 0 && errno == ECHILD)){ g_sync_pid = 0; return; }
+        usleep(10000);
+    }
+    g_sync_lost = p;
     g_sync_pid = 0;
 }
 static int  real_send(void *c, const char *f){ (void)c; return ipc_send_cmd(f); }

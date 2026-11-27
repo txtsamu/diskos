@@ -56,22 +56,27 @@ static void trim(char *s){
 
 static sqlite3 *g_db;
 static pthread_mutex_t g_db_mu = PTHREAD_MUTEX_INITIALIZER;
+static int table_has_col(sqlite3 *d, const char *table, const char *col);
+static void db_indexes(sqlite3 *d);
 static sqlite3 *db(void){
     pthread_mutex_lock(&g_db_mu);
     if(!g_db){
         sqlite3 *tmp = NULL;
         if(sqlite3_open_v2(DB_PATH, &tmp, SQLITE_OPEN_READWRITE|SQLITE_OPEN_FULLMUTEX, NULL) == SQLITE_OK){
             sqlite3_busy_timeout(tmp, 4000);
-            sqlite3_exec(tmp, "ALTER TABLE SONG ADD COLUMN ACCENT INTEGER DEFAULT 0;", 0, 0, 0);
-            sqlite3_exec(tmp, "ALTER TABLE SONG ADD COLUMN ACCENT_KEY TEXT;", 0, 0, 0);
-            sqlite3_exec(tmp, "CREATE TABLE IF NOT EXISTS PLAY_STATS(PATH TEXT PRIMARY KEY, "
-                              "PLAYS INTEGER DEFAULT 0, LAST_PLAYED INTEGER DEFAULT 0);", 0, 0, 0);
-            sqlite3_exec(tmp, "CREATE TABLE IF NOT EXISTS BOOK_PROGRESS(BOOK_KEY TEXT PRIMARY KEY, "
-                              "MEMBER_PATH TEXT NOT NULL, POSITION_MS INTEGER NOT NULL DEFAULT 0, "
-                              "UPDATED_AT INTEGER NOT NULL DEFAULT 0, COMPLETED INTEGER NOT NULL DEFAULT 0);", 0, 0, 0);
-            sqlite3_exec(tmp, "CREATE TABLE IF NOT EXISTS DISKOS_META(K TEXT PRIMARY KEY, V INTEGER NOT NULL);", 0, 0, 0);
-            sqlite3_exec(tmp, "CREATE TABLE IF NOT EXISTS DISKOS_PL_EXPORT(PID INTEGER PRIMARY KEY, UID INTEGER NOT NULL);", 0, 0, 0);
-            g_db = tmp;
+            if(!table_has_col(tmp, "SONG", "ACCENT"))
+                sqlite3_exec(tmp, "ALTER TABLE SONG ADD COLUMN ACCENT INTEGER DEFAULT 0;", 0, 0, 0);
+            if(!table_has_col(tmp, "SONG", "ACCENT_KEY"))
+                sqlite3_exec(tmp, "ALTER TABLE SONG ADD COLUMN ACCENT_KEY TEXT;", 0, 0, 0);
+            int ok = sqlite3_exec(tmp, "CREATE TABLE IF NOT EXISTS PLAY_STATS(PATH TEXT PRIMARY KEY, "
+                                       "PLAYS INTEGER DEFAULT 0, LAST_PLAYED INTEGER DEFAULT 0);", 0, 0, 0) == SQLITE_OK
+                  && sqlite3_exec(tmp, "CREATE TABLE IF NOT EXISTS BOOK_PROGRESS(BOOK_KEY TEXT PRIMARY KEY, "
+                                       "MEMBER_PATH TEXT NOT NULL, POSITION_MS INTEGER NOT NULL DEFAULT 0, "
+                                       "UPDATED_AT INTEGER NOT NULL DEFAULT 0, COMPLETED INTEGER NOT NULL DEFAULT 0);", 0, 0, 0) == SQLITE_OK
+                  && sqlite3_exec(tmp, "CREATE TABLE IF NOT EXISTS DISKOS_META(K TEXT PRIMARY KEY, V INTEGER NOT NULL);", 0, 0, 0) == SQLITE_OK
+                  && sqlite3_exec(tmp, "CREATE TABLE IF NOT EXISTS DISKOS_PL_EXPORT(PID INTEGER PRIMARY KEY, UID INTEGER NOT NULL);", 0, 0, 0) == SQLITE_OK;
+            if(ok) db_indexes(tmp);
+            if(ok) g_db = tmp; else sqlite3_close(tmp);
         } else if(tmp){ sqlite3_close(tmp); }
     }
     sqlite3 *ret = g_db;
@@ -95,6 +100,7 @@ int mdb_ui_read_begin(void){
         g_ui_read_depth++; return 1;
     }
     sqlite3_exec(d,"ROLLBACK TO ui_read; RELEASE ui_read;",0,0,0);
+    if(owns && !sqlite3_get_autocommit(d)) sqlite3_exec(d,"ROLLBACK;",0,0,0);
     return 0;
 }
 void mdb_ui_read_end(void){
@@ -157,8 +163,8 @@ int mdb_song_accent_fresh(const char *path, const char *cover_key){
     }
     if(legacy && sqlite3_prepare_v2(d, "UPDATE SONG SET ACCENT_KEY=? WHERE PATH=? AND ACCENT_KEY IS NULL;", -1, &st, NULL) == SQLITE_OK){
         sqlite3_bind_text(st, 1, cover_key, -1, SQLITE_STATIC); sqlite3_bind_text(st, 2, path, -1, SQLITE_STATIC);
-        sqlite3_step(st); sqlite3_finalize(st);
-        fresh = 1;
+        fresh = (sqlite3_step(st) == SQLITE_DONE);
+        sqlite3_finalize(st);
     }
     return fresh;
 }
@@ -191,6 +197,21 @@ static int table_has_col(sqlite3 *d, const char *table, const char *col){
     return has;
 }
 static int playlist_has_m3u_cols(sqlite3 *d){ return table_has_col(d, "CUSTOM_PLAYLIST", "IS_M3U") && table_has_col(d, "CUSTOM_PLAYLIST", "M3U_PATH"); }
+
+static void db_indexes(sqlite3 *d){
+    sqlite3_exec(d, "CREATE INDEX IF NOT EXISTS diskos_song_path ON SONG(PATH);", 0, 0, 0);
+    sqlite3_exec(d, "CREATE INDEX IF NOT EXISTS diskos_song_album ON SONG(ALBUM);", 0, 0, 0);
+    sqlite3_exec(d, "CREATE INDEX IF NOT EXISTS diskos_song_artist ON SONG(ARTIST);", 0, 0, 0);
+    if(table_has_col(d, "SONG", "ALBUM_ARTIST"))
+        sqlite3_exec(d, "CREATE INDEX IF NOT EXISTS diskos_song_album_artist ON SONG(ALBUM_ARTIST);", 0, 0, 0);
+    sqlite3_exec(d, "CREATE INDEX IF NOT EXISTS diskos_song_genre ON SONG(GENRE);", 0, 0, 0);
+    sqlite3_exec(d, "CREATE INDEX IF NOT EXISTS diskos_cpl_pid ON CUSTOM_PLAYLIST(PLAYLIST_ID);", 0, 0, 0);
+    sqlite3_exec(d, "CREATE INDEX IF NOT EXISTS diskos_cpl_pid_path ON CUSTOM_PLAYLIST(PLAYLIST_ID,PATH);", 0, 0, 0);
+    sqlite3_exec(d, "CREATE INDEX IF NOT EXISTS diskos_plays_last ON PLAY_STATS(LAST_PLAYED);", 0, 0, 0);
+    sqlite3_exec(d, "CREATE INDEX IF NOT EXISTS diskos_plays_plays_last ON PLAY_STATS(PLAYS,LAST_PLAYED);", 0, 0, 0);
+    if(table_has_col(d, "PLAYLIST_INFO", "NAME"))
+        sqlite3_exec(d, "CREATE INDEX IF NOT EXISTS diskos_pli_name ON PLAYLIST_INFO(NAME);", 0, 0, 0);
+}
 
 #define MDB_SONG_ORDER \
     "CASE WHEN IS_CUE=0 AND IS_ISO=0 THEN 1 WHEN IS_CUE=1 OR IS_ISO=1 THEN 2 END," \
@@ -279,6 +300,44 @@ int mdb_song_path(int id, char *out, int cap){
     if(sqlite3_step(st) == SQLITE_ROW) snprintf(out, cap, "%s", colt(st,0));
     sqlite3_finalize(st);
     return out[0] ? 1 : 0;
+}
+
+#define MDB_IN_CHUNK 400
+static int in_query(char *sql, int cap, const char *head, int n, const char *tail){
+    int w = snprintf(sql, (size_t)cap, "%s", head);
+    for(int i = 0; i < n && w > 0 && w < cap; i++)
+        w += snprintf(sql + w, (size_t)(cap - w), "%s?", i ? "," : "");
+    if(w > 0 && w < cap) w += snprintf(sql + w, (size_t)(cap - w), "%s", tail);
+    return w > 0 && w < cap;
+}
+int mdb_song_paths(const int *ids, int n, char *out, int stride, int cap){
+    if(!ids || !out || n <= 0 || cap <= 0 || stride < cap) return 0;
+    sqlite3 *d = db(); if(!d) return 0;
+    for(int i = 0; i < n; i++) out[(size_t)i * (size_t)stride] = 0;
+    int filled = 0;
+    for(int base = 0; base < n; base += MDB_IN_CHUNK){
+        int cnt = n - base; if(cnt > MDB_IN_CHUNK) cnt = MDB_IN_CHUNK;
+        char sql[1024];
+        if(!in_query(sql, sizeof sql, "SELECT ID,PATH FROM SONG WHERE ID IN (", cnt, ");")) return 0;
+        sqlite3_stmt *st = NULL;
+        if(sqlite3_prepare_v2(d, sql, -1, &st, NULL) != SQLITE_OK) return 0;
+        for(int i = 0; i < cnt; i++){
+            if(sqlite3_bind_int(st, i + 1, ids[base + i]) != SQLITE_OK){ sqlite3_finalize(st); return 0; }
+        }
+        int rc;
+        while((rc = sqlite3_step(st)) == SQLITE_ROW){
+            int id = sqlite3_column_int(st, 0);
+            const char *p = (const char *)sqlite3_column_text(st, 1);
+            for(int i = 0; i < cnt; i++){
+                if(ids[base + i] != id) continue;
+                snprintf(out + (size_t)(base + i) * (size_t)stride, (size_t)cap, "%s", p ? p : "");
+                filled++;
+            }
+        }
+        sqlite3_finalize(st);
+        if(rc != SQLITE_DONE) return 0;
+    }
+    return filled;
 }
 
 int mdb_song_id_by_path(const char *path){
@@ -472,7 +531,7 @@ int mdb_album_plan(const mdb_album_key_t *k, mdb_plan_t *plan){
                     && strlen(k->owner) < MDB_TYPE7_MAX && strlen(k->album) < MDB_TYPE7_MAX;
         m = -1;
         if(cls >= 0 && quotable)
-            m = ids_ordered(cls == 1 ? "COALESCE(ALBUM_ARTIST,ARTIST)=?1 AND ALBUM=?2" : "ARTIST=?1 AND ALBUM=?2",
+            m = ids_ordered(cls == 1 ? "(ALBUM_ARTIST=?1 OR (ALBUM_ARTIST IS NULL AND ARTIST=?1)) AND ALBUM=?2" : "ARTIST=?1 AND ALBUM=?2",
                             k->owner, 0, k->album, 0, b, n + 1);
         if(m >= 0 && same_seq(a, n, b, m)){
             plan->list_type = 7;
@@ -512,42 +571,38 @@ int mdb_plan_materialize(mdb_plan_t *plan){
     if(ins) sqlite3_finalize(ins);
     if(!ok || sqlite3_exec(d, "COMMIT;", 0, 0, 0) != SQLITE_OK){ sqlite3_exec(d, "ROLLBACK;", 0, 0, 0); return 0; }
     int *order = malloc((size_t)plan->count * sizeof *order);
-    if(!order) return 0;
     int *sorted = malloc((size_t)plan->count * sizeof *sorted);
-    if(sorted){
-        memcpy(sorted, plan->ids, (size_t)plan->count * sizeof *sorted);
-        qsort(sorted, (size_t)plan->count, sizeof *sorted, mdb_id_cmp);
-    }
-    sqlite3_stmt *rd, *map;
+    if(!order || !sorted){ free(order); free(sorted); return 0; }
+    memcpy(sorted, plan->ids, (size_t)plan->count * sizeof *sorted);
+    qsort(sorted, (size_t)plan->count, sizeof *sorted, mdb_id_cmp);
+    sqlite3_stmt *rd;
     int n = 0; ok = 1;
-    if(sqlite3_prepare_v2(d, "SELECT PATH,TRACK,IS_CUE,IS_ISO FROM CUSTOM_PLAYLIST WHERE PLAYLIST_ID=" XSTR(DISKOS_RSV_LISTID) ";",
+    if(sqlite3_prepare_v2(d, "SELECT c.ID,s.ID FROM CUSTOM_PLAYLIST c JOIN SONG s "
+                              "ON s.PATH=c.PATH AND s.TRACK IS c.TRACK AND s.IS_CUE IS c.IS_CUE AND s.IS_ISO IS c.IS_ISO "
+                              "WHERE c.PLAYLIST_ID=" XSTR(DISKOS_RSV_LISTID) " ORDER BY c.ID;",
                           -1, &rd, NULL) != SQLITE_OK){ free(sorted); free(order); return 0; }
-    if(sqlite3_prepare_v2(d, "SELECT ID FROM SONG WHERE PATH=?1 AND TRACK IS ?2 AND IS_CUE IS ?3 AND IS_ISO IS ?4;", -1, &map, NULL) != SQLITE_OK){
-        sqlite3_finalize(rd); free(sorted); free(order); return 0;
-    }
-    int rrc;
+    sqlite3_int64 cur = 0; int have_cur = 0, id = 0, hits = 0, rrc;
     while(ok && (rrc = sqlite3_step(rd)) == SQLITE_ROW){
-        sqlite3_reset(map);
-        for(int c = 0; c < 4; c++) sqlite3_bind_value(map, c + 1, sqlite3_column_value(rd, c));
-        int id = 0, hits = 0, mrc;
-        while((mrc = sqlite3_step(map)) == SQLITE_ROW){
-            int cand = sqlite3_column_int(map, 0);
-            int hit = 0;
-            if(sorted) hit = bsearch(&cand, sorted, (size_t)plan->count, sizeof *sorted, mdb_id_cmp) != NULL;
-            else for(int j = 0; j < plan->count && !hit; j++) hit = (plan->ids[j] == cand);
-            if(hit){ id = cand; hits++; }
+        sqlite3_int64 rowid = sqlite3_column_int64(rd, 0);
+        if(have_cur && rowid != cur){
+            if(hits != 1 || n >= plan->count) ok = 0;
+            else order[n++] = id;
         }
-        if(mrc != SQLITE_DONE || hits != 1 || n >= plan->count) ok = 0; else order[n++] = id;
+        if(rowid != cur || !have_cur){ cur = rowid; have_cur = 1; id = 0; hits = 0; }
+        int cand = sqlite3_column_int(rd, 1);
+        if(bsearch(&cand, sorted, (size_t)plan->count, sizeof *sorted, mdb_id_cmp) != NULL){ id = cand; hits++; }
+    }
+    if(ok && have_cur){
+        if(hits != 1 || n >= plan->count) ok = 0;
+        else order[n++] = id;
     }
     if(ok && rrc != SQLITE_DONE) ok = 0;
-    sqlite3_finalize(rd); sqlite3_finalize(map);
+    sqlite3_finalize(rd);
     if(!ok || n != plan->count){ free(sorted); free(order); return 0; }
     int dup = 0;
-    if(sorted){
-        memcpy(sorted, order, (size_t)n * sizeof *sorted);
-        qsort(sorted, (size_t)n, sizeof *sorted, mdb_id_cmp);
-        for(int i = 1; i < n && !dup; i++) dup = (sorted[i-1] == sorted[i]);
-    } else for(int i = 0; i < n && !dup; i++) for(int j = i + 1; j < n && !dup; j++) dup = (order[i] == order[j]);
+    memcpy(sorted, order, (size_t)n * sizeof *sorted);
+    qsort(sorted, (size_t)n, sizeof *sorted, mdb_id_cmp);
+    for(int i = 1; i < n && !dup; i++) dup = (sorted[i-1] == sorted[i]);
     free(sorted);
     if(dup){ free(order); return 0; }
     free(plan->ids); plan->ids = order;
@@ -569,6 +624,35 @@ int mdb_subtrack_count(const char *path, int iso_only){
     if(sqlite3_step(st) == SQLITE_ROW) n = sqlite3_column_int(st, 0);
     sqlite3_finalize(st);
     return n;
+}
+int mdb_subtrack_present(const char *const *paths, int npaths, unsigned char *present, int iso_only){
+    if(!paths || !present || npaths <= 0) return 0;
+    sqlite3 *d = db(); if(!d) return 0;
+    const char *tail = iso_only
+        ? ") AND COALESCE(IS_ISO,0)=1;"
+        : ") AND (COALESCE(IS_CUE,0)=1 OR COALESCE(IS_ISO,0)=1);";
+    for(int base = 0; base < npaths; base += MDB_IN_CHUNK){
+        int cnt = npaths - base; if(cnt > MDB_IN_CHUNK) cnt = MDB_IN_CHUNK;
+        char sql[1024];
+        if(!in_query(sql, sizeof sql, "SELECT DISTINCT PATH FROM SONG WHERE PATH IN (", cnt, tail)) return 0;
+        sqlite3_stmt *st = NULL;
+        if(sqlite3_prepare_v2(d, sql, -1, &st, NULL) != SQLITE_OK) return 0;
+        for(int i = 0; i < cnt; i++){
+            const char *p = paths[base + i];
+            int brc = p ? sqlite3_bind_text(st, i + 1, p, -1, SQLITE_STATIC) : sqlite3_bind_null(st, i + 1);
+            if(brc != SQLITE_OK){ sqlite3_finalize(st); return 0; }
+        }
+        int rc;
+        while((rc = sqlite3_step(st)) == SQLITE_ROW){
+            const char *p = (const char *)sqlite3_column_text(st, 0);
+            if(!p) continue;
+            for(int i = 0; i < cnt; i++)
+                if(paths[base + i] && !strcmp(paths[base + i], p)) present[base + i] = 1;
+        }
+        sqlite3_finalize(st);
+        if(rc != SQLITE_DONE) return 0;
+    }
+    return 1;
 }
 int mdb_subtrack_plan(const char *const *paths, int npaths, mdb_plan_t *plan){
     if(!plan || !paths || npaths <= 0) return 0;
@@ -973,7 +1057,7 @@ int mdb_artist_plan(const char *key, mdb_plan_t *plan){
     int m = -1;
     sqlite3 *d = db();
     sqlite3_stmt *st;
-    if(d && sqlite3_prepare_v2(d, "SELECT ID FROM SONG WHERE COALESCE(ALBUM_ARTIST,ARTIST)=?1 ORDER BY "
+    if(d && sqlite3_prepare_v2(d, "SELECT ID FROM SONG WHERE (ALBUM_ARTIST=?1 OR (ALBUM_ARTIST IS NULL AND ARTIST=?1)) ORDER BY "
         "CASE WHEN IS_CUE=0 AND IS_ISO=0 THEN 1 WHEN IS_CUE=1 OR IS_ISO=1 THEN 2 END,"
         "CASE WHEN (IS_CUE=0 AND IS_ISO=0) THEN CASE WHEN TITLE IS NOT NULL THEN TITLE_CODE ELSE NAME_CODE END END,"
         "CASE WHEN (IS_CUE=1 OR IS_ISO=1) THEN NAME_CODE END,"
@@ -1099,7 +1183,7 @@ int mdb_scope_album_plan(int kind, const char *key, const char *album, mdb_plan_
     } else {
         int cls = sysconfig_get(SC_ARTIST_CLASS);
         if(cls >= 0){
-            where = cls == 1 ? "COALESCE(ALBUM_ARTIST,ARTIST)=?1 AND ALBUM=?2" : "ARTIST=?1 AND ALBUM=?2";
+            where = cls == 1 ? "(ALBUM_ARTIST=?1 OR (ALBUM_ARTIST IS NULL AND ARTIST=?1)) AND ALBUM=?2" : "ARTIST=?1 AND ALBUM=?2";
             lt = 7; fmt = "{\"artist\":\"%s\", \"album\":\"%s\"}";
         }
     }
@@ -1487,6 +1571,33 @@ static int diskos_assign_export_uid(sqlite3 *d, sqlite3_int64 pid){
     return diskos_assign_export_uid_val(d, pid, diskos_next_export_uid(d));
 }
 
+static int sp_begin(sqlite3 *d, const char *name, int *owns){
+    *owns = sqlite3_get_autocommit(d);
+    if(*owns && sqlite3_exec(d, "BEGIN IMMEDIATE;", 0, 0, 0) != SQLITE_OK) return 0;
+    char q[64]; snprintf(q, sizeof q, "SAVEPOINT %s;", name);
+    if(sqlite3_exec(d, q, 0, 0, 0) != SQLITE_OK){
+        if(*owns) sqlite3_exec(d, "ROLLBACK;", 0, 0, 0);
+        return 0;
+    }
+    return 1;
+}
+static int sp_commit(sqlite3 *d, const char *name, int owns){
+    char q[64]; snprintf(q, sizeof q, "RELEASE %s;", name);
+    int ok = sqlite3_exec(d, q, 0, 0, 0) == SQLITE_OK;
+    if(owns){
+        if(ok) ok = sqlite3_exec(d, "COMMIT;", 0, 0, 0) == SQLITE_OK;
+        if(!ok && !sqlite3_get_autocommit(d)) sqlite3_exec(d, "ROLLBACK;", 0, 0, 0);
+    }
+    return ok;
+}
+static void sp_abort(sqlite3 *d, const char *name, int owns){
+    char q[64]; snprintf(q, sizeof q, "ROLLBACK TO %s;", name);
+    sqlite3_exec(d, q, 0, 0, 0);
+    snprintf(q, sizeof q, "RELEASE %s;", name);
+    sqlite3_exec(d, q, 0, 0, 0);
+    if(owns && !sqlite3_get_autocommit(d)) sqlite3_exec(d, "ROLLBACK;", 0, 0, 0);
+}
+
 static int stock_index_present(sqlite3 *d){
     int ok; sqlite3_int64 n = mdb_scalar_i64(d,
         "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='CUSTOM_PLAYLIST_INDEX' COLLATE NOCASE;", &ok);
@@ -1542,8 +1653,8 @@ int mdb_playlist_sync_registry(void){
     sqlite3 *d = db(); if(!d) return 0;
     if(!stock_index_present(d)) return 1;
     sqlite3_exec(d, "CREATE TABLE IF NOT EXISTS PLAYLIST_INFO (ID INTEGER PRIMARY KEY AUTOINCREMENT, NAME TEXT, ADD_TIME INT8);", 0, 0, 0);
-    int owns_txn = sqlite3_get_autocommit(d);
-    if(sqlite3_exec(d, "SAVEPOINT plsync;", 0, 0, 0) != SQLITE_OK) return 0;
+    int owns_txn;
+    if(!sp_begin(d, "plsync", &owns_txn)) return 0;
     int ok = 1;
     if(sqlite3_exec(d, "CREATE TABLE IF NOT EXISTS DISKOS_PL_SYNCED(PID INTEGER PRIMARY KEY, MEMBERS INTEGER NOT NULL DEFAULT 0);",
                     0, 0, 0) != SQLITE_OK) ok = 0;
@@ -1556,31 +1667,31 @@ int mdb_playlist_sync_registry(void){
     if(ok && sqlite3_exec(d, q, 0, 0, 0) != SQLITE_OK) ok = 0;
     snprintf(q, sizeof q, "DELETE FROM DISKOS_PL_SYNCED WHERE PID IN (SELECT PID %s);", gone);
     if(ok && sqlite3_exec(d, q, 0, 0, 0) != SQLITE_OK) ok = 0;
-    if(sqlite3_exec(d,
+    if(ok && sqlite3_exec(d,
         "INSERT INTO CUSTOM_PLAYLIST_INDEX (LIST_ID,LIST_NAME) "
         "SELECT m.PLAYLIST_ID, IFNULL((SELECT NAME FROM PLAYLIST_INFO p WHERE p.ID=m.PLAYLIST_ID AND substr(p.NAME,1,1)<>char(1)), "
         "'custom list '||m.PLAYLIST_ID) FROM (SELECT DISTINCT PLAYLIST_ID FROM CUSTOM_PLAYLIST WHERE PLAYLIST_ID>0) m "
         "WHERE NOT EXISTS (SELECT 1 FROM CUSTOM_PLAYLIST_INDEX i WHERE i.LIST_ID=m.PLAYLIST_ID) "
         "AND NOT EXISTS (SELECT 1 FROM PLAYLIST_INFO p WHERE p.ID=m.PLAYLIST_ID AND substr(p.NAME,1,1)=char(1));", 0, 0, 0) != SQLITE_OK) ok = 0;
-    sqlite3_stmt *sel = NULL;
-    if(sqlite3_prepare_v2(d, "SELECT LIST_ID, IFNULL(LIST_NAME,'') FROM CUSTOM_PLAYLIST_INDEX i WHERE LIST_ID>0 "
-                             "AND NOT EXISTS (SELECT 1 FROM PLAYLIST_INFO p WHERE p.ID=i.LIST_ID) ORDER BY LIST_ID;",
-                          -1, &sel, NULL) != SQLITE_OK) ok = 0;
+    sqlite3_stmt *sel = NULL, *ins = NULL;
+    if(ok && sqlite3_prepare_v2(d, "SELECT LIST_ID, IFNULL(LIST_NAME,'') FROM CUSTOM_PLAYLIST_INDEX i WHERE LIST_ID>0 "
+                                  "AND NOT EXISTS (SELECT 1 FROM PLAYLIST_INFO p WHERE p.ID=i.LIST_ID) ORDER BY LIST_ID;",
+                               -1, &sel, NULL) != SQLITE_OK) ok = 0;
+    if(ok && sqlite3_prepare_v2(d, "INSERT INTO PLAYLIST_INFO (ID,NAME,ADD_TIME) VALUES (?1,?2,strftime('%s','now'));",
+                               -1, &ins, NULL) != SQLITE_OK) ok = 0;
     int rc = ok ? SQLITE_DONE : SQLITE_ERROR;
     while(ok && (rc = sqlite3_step(sel)) == SQLITE_ROW){
         sqlite3_int64 id = sqlite3_column_int64(sel, 0);
         char nm[MDB_STR]; snprintf(nm, sizeof nm, "%s", colt(sel, 1)); utf8_clip(nm); trim(nm);
         if(!nm[0] || hidden_playlist_name(nm)) snprintf(nm, sizeof nm, "custom list %lld", (long long)id);
-        sqlite3_stmt *ins;
-        if(sqlite3_prepare_v2(d, "INSERT INTO PLAYLIST_INFO (ID,NAME,ADD_TIME) VALUES (?1,?2,strftime('%s','now'));",
-                              -1, &ins, NULL) != SQLITE_OK){ ok = 0; break; }
+        sqlite3_reset(ins);
         sqlite3_bind_int64(ins, 1, id); sqlite3_bind_text(ins, 2, nm, -1, SQLITE_TRANSIENT);
         if(sqlite3_step(ins) != SQLITE_DONE) ok = 0;
-        sqlite3_finalize(ins);
         if(ok && !diskos_assign_export_uid(d, id)) ok = 0;
     }
     if(ok && rc != SQLITE_DONE) ok = 0;
     if(sel) sqlite3_finalize(sel);
+    if(ins) sqlite3_finalize(ins);
     if(ok && sqlite3_exec(d,
         "INSERT INTO CUSTOM_PLAYLIST_INDEX (LIST_ID,LIST_NAME) "
         "SELECT ID, NAME FROM PLAYLIST_INFO p WHERE ID>0 AND substr(NAME,1,1)<>char(1) "
@@ -1595,10 +1706,8 @@ int mdb_playlist_sync_registry(void){
                              "WHERE p.ID>0 AND EXISTS (SELECT 1 FROM CUSTOM_PLAYLIST_INDEX i WHERE i.LIST_ID=p.ID) "
                              "GROUP BY p.ID) c WHERE NOT EXISTS (SELECT 1 FROM DISKOS_PL_SYNCED y "
                              "WHERE y.PID=c.ID AND y.MEMBERS=c.MEMBERS);", 0, 0, 0) != SQLITE_OK) ok = 0;
-    if(ok && sqlite3_exec(d, "RELEASE plsync;", 0, 0, 0) == SQLITE_OK) return 2;
-    sqlite3_exec(d, "ROLLBACK TO plsync;", 0, 0, 0);
-    sqlite3_exec(d, "RELEASE plsync;", 0, 0, 0);
-    if(owns_txn && !sqlite3_get_autocommit(d)) sqlite3_exec(d, "ROLLBACK;", 0, 0, 0);
+    if(ok && sp_commit(d, "plsync", owns_txn)) return 2;
+    sp_abort(d, "plsync", owns_txn);
     return 0;
 }
 
@@ -1607,8 +1716,8 @@ long mdb_playlist_create(const char *name){
     char nm[MDB_STR]; snprintf(nm, sizeof nm, "%s", name ? name : ""); trim(nm); name = nm;
     sqlite3_exec(d, "CREATE TABLE IF NOT EXISTS PLAYLIST_INFO "
                     "(ID INTEGER PRIMARY KEY AUTOINCREMENT, NAME TEXT, ADD_TIME INT8);", 0, 0, 0);
-    int owns_txn = sqlite3_get_autocommit(d);
-    if(sqlite3_exec(d, "SAVEPOINT plcreate;", 0, 0, 0) != SQLITE_OK) return 0;
+    int owns_txn;
+    if(!sp_begin(d, "plcreate", &owns_txn)) return 0;
     sqlite3_stmt *st;
     sqlite3_int64 id = 0;
     int ok = 1;
@@ -1657,10 +1766,8 @@ long mdb_playlist_create(const char *name){
         if(ok && !stock_index_put(d, id, name)) ok = 0;
     }
 
-    if(ok && sqlite3_exec(d, "RELEASE plcreate;", 0, 0, 0) == SQLITE_OK) return (long)id;
-    sqlite3_exec(d, "ROLLBACK TO plcreate;", 0, 0, 0);
-    sqlite3_exec(d, "RELEASE plcreate;", 0, 0, 0);
-    if(owns_txn && !sqlite3_get_autocommit(d)) sqlite3_exec(d, "ROLLBACK;", 0, 0, 0);
+    if(ok && sp_commit(d, "plcreate", owns_txn)) return (long)id;
+    sp_abort(d, "plcreate", owns_txn);
     return 0;
 }
 int mdb_playlist_add_song_ex(long pid, const char *path, int *hard_err){
@@ -1757,12 +1864,17 @@ long mdb_book_scope_set(const char *path){
     sqlite3 *d = db(); if(!d) return 0;
     long pid = book_scope_pid();
     if(pid <= 0) return 0;
+    int owns_txn;
+    if(!sp_begin(d, "bookscope", &owns_txn)) return 0;
     sqlite3_stmt *st;
+    int ok = 0;
     if(sqlite3_prepare_v2(d, "DELETE FROM CUSTOM_PLAYLIST WHERE PLAYLIST_ID=?;", -1, &st, NULL) == SQLITE_OK){
-        sqlite3_bind_int64(st, 1, pid); sqlite3_step(st); sqlite3_finalize(st);
+        sqlite3_bind_int64(st, 1, pid); ok = sqlite3_step(st) == SQLITE_DONE; sqlite3_finalize(st);
     }
-    if(!mdb_playlist_add_song(pid, path)) return 0;
-    return pid;
+    if(ok) ok = mdb_playlist_add_song(pid, path) > 0;
+    if(ok && sp_commit(d, "bookscope", owns_txn)) return pid;
+    sp_abort(d, "bookscope", owns_txn);
+    return 0;
 }
 
 int mdb_playlist_add_group(long pid, const char *col, const char *val){
@@ -1784,20 +1896,18 @@ int mdb_playlist_add_ids(long pid, const int *ids, int n){
     if(pid <= 0 || !ids || n <= 0) return 0;
     sqlite3 *d = db(); if(!d) return -1;
     sqlite3_stmt *st;
-    int owns = sqlite3_get_autocommit(d);
-    if(sqlite3_exec(d, "SAVEPOINT pladdids;", 0, 0, 0) != SQLITE_OK) return -1;
+    int owns_txn;
+    if(!sp_begin(d, "pladdids", &owns_txn)) return -1;
     if(sqlite3_prepare_v2(d, "INSERT OR IGNORE INTO CUSTOM_PLAYLIST (" PL_COLS ") SELECT ?1," PL_SRC " FROM SONG S WHERE S.ID=?2 " PL_NODUP ";",
-                          -1, &st, NULL) != SQLITE_OK){ sqlite3_exec(d, "ROLLBACK TO pladdids;", 0, 0, 0); sqlite3_exec(d, "RELEASE pladdids;", 0, 0, 0); return -1; }
+                          -1, &st, NULL) != SQLITE_OK){ sp_abort(d, "pladdids", owns_txn); return -1; }
     int added = 0, ok = 1;
     for(int i = 0; i < n && ok; i++){
         sqlite3_reset(st); sqlite3_bind_int64(st, 1, pid); sqlite3_bind_int(st, 2, ids[i]);
         if(sqlite3_step(st) != SQLITE_DONE) ok = 0; else if(sqlite3_changes(d) > 0) added++;
     }
     sqlite3_finalize(st);
-    if(ok && sqlite3_exec(d, "RELEASE pladdids;", 0, 0, 0) == SQLITE_OK) return added;
-    sqlite3_exec(d, "ROLLBACK TO pladdids;", 0, 0, 0);
-    sqlite3_exec(d, "RELEASE pladdids;", 0, 0, 0);
-    if(owns && !sqlite3_get_autocommit(d)) sqlite3_exec(d, "ROLLBACK;", 0, 0, 0);
+    if(ok && sp_commit(d, "pladdids", owns_txn)) return added;
+    sp_abort(d, "pladdids", owns_txn);
     return -1;
 }
 int mdb_playlist_has_song(long pid, const char *path){
@@ -1850,6 +1960,11 @@ static int pl_export_is_ours(const char *path, const char *name){
     fclose(f);
     return ok;
 }
+typedef struct { char *path; int track; int subtrack; } m3u_exp_row_t;
+static void m3u_exp_rows_free(m3u_exp_row_t *rows, int n){
+    for(int i = 0; i < n; i++) free(rows[i].path);
+    free(rows);
+}
 
 static int mdb_playlist_export_leased(long pid, const char *name, char *outname, int cap){
     if(pid<=0) return 0;
@@ -1885,12 +2000,39 @@ static int mdb_playlist_export_leased(long pid, const char *name, char *outname,
         }
         if(!found) return 0;
     }
+    m3u_exp_row_t *rows = NULL;
+    int nrows = 0, cap_rows = 0, rows_ok = 1;
+    sqlite3_stmt *st = NULL;
+    int rc = SQLITE_ERROR;
+    if(sqlite3_prepare_v2(d, "SELECT PATH,IFNULL(TRACK,0),(IFNULL(IS_CUE,0)<>0 OR IFNULL(IS_ISO,0)<>0) FROM CUSTOM_PLAYLIST "
+                             "WHERE PLAYLIST_ID=? ORDER BY ID;", -1, &st, NULL) == SQLITE_OK){
+        if(sqlite3_bind_int64(st, 1, pid) == SQLITE_OK){
+            while((rc = sqlite3_step(st)) == SQLITE_ROW){
+                const char *p = colt(st, 0);
+                if(!p || !p[0]) continue;
+                if(nrows == cap_rows){
+                    int nc = cap_rows ? cap_rows * 2 : 64;
+                    m3u_exp_row_t *nr = realloc(rows, (size_t)nc * sizeof *nr);
+                    if(!nr){ rows_ok = 0; break; }
+                    rows = nr; cap_rows = nc;
+                }
+                char *dup = strdup(p);
+                if(!dup){ rows_ok = 0; break; }
+                rows[nrows].path = dup;
+                rows[nrows].track = sqlite3_column_int(st, 1);
+                rows[nrows].subtrack = sqlite3_column_int(st, 2);
+                nrows++;
+            }
+        }
+    }
+    sqlite3_finalize(st);
+    if(!rows_ok || rc != SQLITE_DONE){ m3u_exp_rows_free(rows, nrows); return 0; }
     char tmp[64];  snprintf(tmp, sizeof tmp, "/tmp/sdcard/.diskos-export-XXXXXX");
-    if(!sd_write_begin()) return 0;
+    if(!sd_write_begin()){ m3u_exp_rows_free(rows, nrows); return 0; }
     int tfd = mkstemp(tmp);
-    if(tfd < 0){ sd_write_end(); return 0; }
+    if(tfd < 0){ m3u_exp_rows_free(rows, nrows); sd_write_end(); return 0; }
     FILE *f = fdopen(tfd, "w");
-    if(!f){ close(tfd); unlink(tmp); sd_write_end(); return 0; }
+    if(!f){ close(tfd); unlink(tmp); m3u_exp_rows_free(rows, nrows); sd_write_end(); return 0; }
     int ok = 1;
     if(fprintf(f, "#EXTM3U\n") < 0) ok = 0;
     if(name && name[0]){
@@ -1899,20 +2041,10 @@ static int mdb_playlist_export_leased(long pid, const char *name, char *outname,
         nm1[k]=0;
         if(nm1[0] && fprintf(f, "#PLAYLIST:%s\n", nm1) < 0) ok = 0;
     }
-    sqlite3_stmt *st = NULL;
-    if(sqlite3_prepare_v2(d, "SELECT PATH,IFNULL(TRACK,0),(IFNULL(IS_CUE,0)<>0 OR IFNULL(IS_ISO,0)<>0) FROM CUSTOM_PLAYLIST "
-                             "WHERE PLAYLIST_ID=? ORDER BY ID;", -1, &st, NULL) == SQLITE_OK){
-        if(sqlite3_bind_int64(st, 1, pid) == SQLITE_OK){
-            int rc;
-            while((rc = sqlite3_step(st)) == SQLITE_ROW){
-                const char *p = colt(st,0);
-                if(p && p[0] && sqlite3_column_int(st,2) && fprintf(f, "%s%d\n", M3U_TRACK_TAG, sqlite3_column_int(st,1)) < 0) ok = 0;
-                if(p && p[0] && fprintf(f, "%s\n", p) < 0) ok = 0;
-            }
-            if(rc != SQLITE_DONE) ok = 0;
-        } else { ok = 0; }
-        sqlite3_finalize(st);
-    } else { ok = 0; }
+    for(int i = 0; ok && i < nrows; i++){
+        if(rows[i].subtrack && fprintf(f, "%s%d\n", M3U_TRACK_TAG, rows[i].track) < 0) ok = 0;
+        if(ok && fprintf(f, "%s\n", rows[i].path) < 0) ok = 0;
+    }
     if(ferror(f)) ok = 0;
     if(fflush(f) != 0) ok = 0;
     if(ok){
@@ -1928,6 +2060,7 @@ static int mdb_playlist_export_leased(long pid, const char *name, char *outname,
     if(!ok) unlink(tmp);
     sd_write_end();
     if(ok && outname && cap > 0) snprintf(outname, cap, "%s.m3u", base);
+    m3u_exp_rows_free(rows, nrows);
     return ok;
 }
 int mdb_set_peq(int style_preset, double master_gain, const char *params_json){
@@ -2054,8 +2187,8 @@ int mdb_peq_is_graphic(int style_preset){
 int mdb_playlist_rename(long pid, const char *name){
     if(pid<=0) return 0;
     sqlite3 *d = db(); if(!d) return 0;
-    int owns_txn = sqlite3_get_autocommit(d);
-    if(sqlite3_exec(d, "SAVEPOINT plrename;", 0, 0, 0) != SQLITE_OK) return 0;
+    int owns_txn;
+    if(!sp_begin(d, "plrename", &owns_txn)) return 0;
     sqlite3_stmt *st; int ok = 0;
     if(sqlite3_prepare_v2(d, "UPDATE PLAYLIST_INFO SET NAME=? WHERE ID=?;", -1, &st, NULL) == SQLITE_OK){
         sqlite3_bind_text(st, 1, name?name:"", -1, SQLITE_STATIC);
@@ -2064,20 +2197,19 @@ int mdb_playlist_rename(long pid, const char *name){
         sqlite3_finalize(st);
     }
     if(ok && !stock_index_put(d, pid, name)) ok = 0;
-    if(ok && sqlite3_exec(d, "RELEASE plrename;", 0, 0, 0) == SQLITE_OK) return 1;
-    sqlite3_exec(d, "ROLLBACK TO plrename;", 0, 0, 0);
-    sqlite3_exec(d, "RELEASE plrename;", 0, 0, 0);
-    if(owns_txn && !sqlite3_get_autocommit(d)) sqlite3_exec(d, "ROLLBACK;", 0, 0, 0);
+    if(ok && sp_commit(d, "plrename", owns_txn)) return 1;
+    sp_abort(d, "plrename", owns_txn);
     return 0;
 }
 int mdb_playlist_delete(long pid){
     if(pid<=0) return 0;
     sqlite3 *d = db(); if(!d) return 0;
-    if(sqlite3_exec(d, "BEGIN;", 0, 0, 0) != SQLITE_OK) return 0;
+    int owns_txn;
+    if(!sp_begin(d, "pldel", &owns_txn)) return 0;
     sqlite3_stmt *st;
-    int memb_ok = 0, info_ok = 0, changed = 0;
+    int memb_ok = 0, info_ok = 0, changed = 0, ok = 1;
     char qs[80]; snprintf(qs, sizeof qs, "SELECT COUNT(*) FROM PLAYLIST_INFO WHERE ID=%ld;", pid);
-    int q; if(mdb_scalar_i64(d, qs, &q) != 1 || !q){ sqlite3_exec(d, "ROLLBACK;", 0, 0, 0); return 0; }
+    int q; if(mdb_scalar_i64(d, qs, &q) != 1 || !q){ sp_abort(d, "pldel", owns_txn); return 0; }
     if(sqlite3_prepare_v2(d, "DELETE FROM CUSTOM_PLAYLIST WHERE PLAYLIST_ID=?;", -1, &st, NULL) == SQLITE_OK){
         sqlite3_bind_int64(st, 1, pid); memb_ok = (sqlite3_step(st) == SQLITE_DONE); sqlite3_finalize(st);
     }
@@ -2089,10 +2221,10 @@ int mdb_playlist_delete(long pid){
     if(memb_ok && info_ok && !stock_index_drop(d, pid)) info_ok = 0;
     if(memb_ok && info_ok){
         char fq[80]; snprintf(fq, sizeof fq, "DELETE FROM DISKOS_PL_SYNCED WHERE PID=%ld;", pid);
-        sqlite3_exec(d, fq, 0, 0, 0);
+        if(sqlite3_exec(d, fq, 0, 0, 0) != SQLITE_OK) ok = 0;
     }
-    if(memb_ok && info_ok && sqlite3_exec(d, "COMMIT;", 0, 0, 0) == SQLITE_OK) return changed;
-    sqlite3_exec(d, "ROLLBACK;", 0, 0, 0);
+    if(memb_ok && info_ok && ok && sp_commit(d, "pldel", owns_txn)) return changed;
+    sp_abort(d, "pldel", owns_txn);
     return 0;
 }
 int mdb_playlist_songs(long pid, mdb_song_t *out, int cap){
@@ -2163,40 +2295,51 @@ static int like_escape(const char *s, char *out, int cap){
     }
     out[j]=0; return 1;
 }
-static int resolve_like(sqlite3 *d, const char *like, char *out, int cap, int *herr){
-    sqlite3_stmt *st;
-    if(sqlite3_prepare_v2(d, "SELECT PATH FROM SONG WHERE PATH LIKE ? ESCAPE '\\' LIMIT 2;", -1, &st, NULL)!=SQLITE_OK){ if(herr)*herr=1; return 0; }
-    if(sqlite3_bind_text(st, 1, like, -1, SQLITE_STATIC)!=SQLITE_OK){ sqlite3_finalize(st); if(herr)*herr=1; return 0; }
+typedef struct { sqlite3_stmt *exact; sqlite3_stmt *like; } song_res_st;
+static void song_res_close(song_res_st *r){
+    if(r->exact) sqlite3_finalize(r->exact);
+    if(r->like) sqlite3_finalize(r->like);
+    r->exact = NULL; r->like = NULL;
+}
+static int song_res_open(sqlite3 *d, song_res_st *r){
+    r->exact = NULL; r->like = NULL;
+    if(sqlite3_prepare_v2(d, "SELECT PATH FROM SONG WHERE PATH=? LIMIT 1;", -1, &r->exact, NULL) != SQLITE_OK ||
+       sqlite3_prepare_v2(d, "SELECT PATH FROM SONG WHERE PATH LIKE ?1 ESCAPE '\\' LIMIT 2;", -1, &r->like, NULL) != SQLITE_OK){
+        song_res_close(r); return 0;
+    }
+    return 1;
+}
+static int resolve_like(sqlite3_stmt *st, const char *like, char *out, int cap, int *herr){
+    sqlite3_reset(st);
+    if(sqlite3_bind_text(st, 1, like, -1, SQLITE_STATIC)!=SQLITE_OK){ if(herr)*herr=1; return 0; }
     int r1 = sqlite3_step(st);
-    if(r1 != SQLITE_ROW){ sqlite3_finalize(st); if(r1 != SQLITE_DONE && herr)*herr=1; return 0; }
+    if(r1 != SQLITE_ROW){ if(r1 != SQLITE_DONE && herr)*herr=1; return 0; }
     const char *p = (const char*)sqlite3_column_text(st, 0);
-    if(!p || !p[0]){ sqlite3_finalize(st); if(herr)*herr=1; return 0; }
+    if(!p || !p[0]){ if(herr)*herr=1; return 0; }
     int plen = (int)strlen(p);
     int fits = (plen < cap);
     if(fits) memcpy(out, p, (size_t)plen + 1);
     int r2 = sqlite3_step(st);
-    int fz = sqlite3_finalize(st);
+    int rr = sqlite3_reset(st);
     if(r2 != SQLITE_DONE || !fits){
         if((r2 != SQLITE_DONE && r2 != SQLITE_ROW) && herr)*herr=1;
         if(cap>0) out[0]=0; return 0;
     }
-    if(fz != SQLITE_OK){ if(herr)*herr=1; if(cap>0) out[0]=0; return 0; }
+    if(rr != SQLITE_OK){ if(herr)*herr=1; if(cap>0) out[0]=0; return 0; }
     return 1;
 }
-static int song_resolve(const char *entry, char *out, int cap, int *herr){
-    sqlite3 *d = db(); if(!d){ if(herr)*herr=1; return 0; }
-    sqlite3_stmt *st; int got = 0;
-    if(sqlite3_prepare_v2(d, "SELECT PATH FROM SONG WHERE PATH=? LIMIT 1;", -1, &st, NULL) == SQLITE_OK){
-        int rc;
-        if(sqlite3_bind_text(st, 1, entry, -1, SQLITE_STATIC) != SQLITE_OK){ if(herr)*herr=1; rc = SQLITE_ERROR; }
-        else rc = sqlite3_step(st);
-        if(rc == SQLITE_ROW){
-            const char *pth = (const char*)sqlite3_column_text(st, 0);
-            if(pth && pth[0]){ snprintf(out, cap, "%s", pth); got = 1; }
-            else if(herr)*herr=1;
-        } else if(rc != SQLITE_DONE && herr)*herr=1;
-        if(sqlite3_finalize(st) != SQLITE_OK && herr)*herr=1;
-    } else if(herr)*herr=1;
+static int song_resolve(song_res_st *rs, const char *entry, char *out, int cap, int *herr){
+    sqlite3_stmt *st = rs->exact;
+    sqlite3_reset(st);
+    int got = 0, rc;
+    if(sqlite3_bind_text(st, 1, entry, -1, SQLITE_STATIC) != SQLITE_OK){ if(herr)*herr=1; rc = SQLITE_ERROR; }
+    else rc = sqlite3_step(st);
+    if(rc == SQLITE_ROW){
+        const char *pth = (const char*)sqlite3_column_text(st, 0);
+        if(pth && pth[0]){ snprintf(out, cap, "%s", pth); got = 1; }
+        else if(herr)*herr=1;
+    } else if(rc != SQLITE_DONE && herr)*herr=1;
+    if(sqlite3_reset(st) != SQLITE_OK && herr)*herr=1;
     if(got) return 1;
     if(herr && *herr) return 0;
     const char *rel = entry; while(rel[0]=='/' || (rel[0]=='.' && rel[1]=='/')) rel += (rel[0]=='/')?1:2;
@@ -2204,14 +2347,14 @@ static int song_resolve(const char *entry, char *out, int cap, int *herr){
     char esc[600], like[608];
     if(strchr(rel, '/') && like_escape(rel, esc, sizeof esc)){
         snprintf(like, sizeof like, "%%/%s", esc);
-        if(resolve_like(d, like, out, cap, herr)) return 1;
+        if(resolve_like(rs->like, like, out, cap, herr)) return 1;
         if(herr && *herr) return 0;
     }
     const char *base = strrchr(rel, '/'); base = base ? base+1 : rel;
     if(!base[0]) return 0;
     if(like_escape(base, esc, sizeof esc)){
         snprintf(like, sizeof like, "%%/%s", esc);
-        if(resolve_like(d, like, out, cap, herr)) return 1;
+        if(resolve_like(rs->like, like, out, cap, herr)) return 1;
     }
     if(!(herr && *herr))
         fprintf(stderr,"m3u resolve: '%s' unresolved (no match, ambiguous, or too long)\n", entry);
@@ -2250,6 +2393,21 @@ static int song_subtrack_exists(sqlite3 *d, const char *path, int track){
     return yes;
 }
 #define M3U_MAX_BYTES (4L * 1024 * 1024)
+static int m3u_body_line(const char **cur, const char *end, char *out){
+    const char *s = *cur;
+    if(s >= end) return 0;
+    const char *nl = memchr(s, '\n', (size_t)(end - s));
+    const char *e = nl ? nl : end;
+    *cur = nl ? nl + 1 : end;
+    size_t seg = (size_t)(e - s);
+    if(seg >= 700 && s[699] != '\r') return -1;
+    size_t take = seg < 699 ? seg : 699;
+    const char *cr = memchr(s, '\r', take);
+    size_t len = cr ? (size_t)(cr - s) : take;
+    memcpy(out, s, len);
+    out[len] = 0;
+    return 1;
+}
 static int import_m3u_file(const char *m3u_path){
     FILE *fp = fopen(m3u_path, "r"); if(!fp) return 0;
     struct stat fst;
@@ -2293,8 +2451,20 @@ static int import_m3u_file(const char *m3u_path){
     char dir[600];
     if(snprintf(dir, sizeof dir, "%s", m3u_path) >= (int)sizeof dir){ fclose(fp); return 0; }
     char *sl = strrchr(dir, '/'); if(sl) *sl = 0; else dir[0] = 0;
-    sqlite3 *d = db(); if(!d){ fclose(fp); return 0; }
-    if(sqlite3_exec(d, "BEGIN IMMEDIATE;", 0, 0, 0) != SQLITE_OK){ fclose(fp); return 0; }
+    char *buf = malloc(M3U_MAX_BYTES + 1);
+    if(!buf){ fclose(fp); return 0; }
+    size_t blen = 0;
+    while(blen <= (size_t)M3U_MAX_BYTES){
+        size_t n = fread(buf + blen, 1, (size_t)M3U_MAX_BYTES + 1 - blen, fp);
+        if(n == 0) break;
+        blen += n;
+    }
+    int read_err = ferror(fp) || blen > (size_t)M3U_MAX_BYTES;
+    fclose(fp);
+    if(read_err){ free(buf); return 0; }
+    sqlite3 *d = db(); if(!d){ free(buf); return 0; }
+    int owns_txn;
+    if(!sp_begin(d, "m3uimport", &owns_txn)){ free(buf); return 0; }
     long clash[M3U_CLASH_MAX]; int nclash = 0;
     char cname[MDB_STR];
     snprintf(cname, sizeof cname, "%s", name);
@@ -2314,7 +2484,7 @@ static int import_m3u_file(const char *m3u_path){
           }
           sqlite3_finalize(ns);
       }
-      if(rc != SQLITE_DONE){ sqlite3_exec(d, "ROLLBACK;", 0, 0, 0); fclose(fp); return 0; }
+      if(rc != SQLITE_DONE){ sp_abort(d, "m3uimport", owns_txn); free(buf); return 0; }
       (void)nl;
       if(!used[1] && !from_directive){
           long id0 = playlist_id_by_file_name(name);
@@ -2322,23 +2492,18 @@ static int import_m3u_file(const char *m3u_path){
       }
       if(used[1]){
           int k = 2; while(k < M3U_CLASH_MAX && used[k]) k++;
-          if(k >= M3U_CLASH_MAX){ sqlite3_exec(d, "ROLLBACK;", 0, 0, 0); fclose(fp); return 0; }
+          if(k >= M3U_CLASH_MAX){ sp_abort(d, "m3uimport", owns_txn); free(buf); return 0; }
           snprintf(cname, sizeof cname, "%s (%d)", nb, k);
       }
     }
-    long pid = 0; int added = 0; int db_err = 0; char line[700];
+    song_res_st rs;
+    if(!song_res_open(d, &rs)){ sp_abort(d, "m3uimport", owns_txn); free(buf); return 0; }
+    long pid = 0; int added = 0; int db_err = 0;
     int pend_track = 0, has_pend = 0;
-    while(fgets(line, sizeof line, fp)){
-        size_t ll = strlen(line);
-        if(ll == sizeof line - 1 && line[ll-1] != '\n'){
-            int ch = fgetc(fp);
-            if(ch != EOF && ch != '\n' && ch != '\r'){
-                while((ch = fgetc(fp)) != '\n' && ch != EOF){ }
-                has_pend = 0;
-                continue;
-            }
-        }
-        char *nl = strpbrk(line, "\r\n"); if(nl) *nl = 0;
+    const char *cur = buf, *bend = buf + blen;
+    char line[700]; int lr;
+    while((lr = m3u_body_line(&cur, bend, line)) != 0){
+        if(lr < 0){ has_pend = 0; continue; }
         char *p = line; while(*p==' '||*p=='\t') p++;
         if((unsigned char)p[0]==0xEF && (unsigned char)p[1]==0xBB && (unsigned char)p[2]==0xBF) p += 3;
         while(*p==' '||*p=='\t') p++;
@@ -2357,8 +2522,8 @@ static int import_m3u_file(const char *m3u_path){
         int entry_ok = (en > 0 && en < (int)sizeof entry);
         char songpath[700];
         int rherr = 0;
-        int found = (entry_ok && song_resolve(entry, songpath, sizeof songpath, &rherr));
-        if(!found && !rherr) found = song_resolve(p, songpath, sizeof songpath, &rherr);
+        int found = (entry_ok && song_resolve(&rs, entry, songpath, sizeof songpath, &rherr));
+        if(!found && !rherr) found = song_resolve(&rs, p, songpath, sizeof songpath, &rherr);
         if(rherr){ db_err = 1; break; }
         if(!found) continue;
         if(want_track && !song_subtrack_exists(d, songpath, track_no)){
@@ -2370,17 +2535,17 @@ static int import_m3u_file(const char *m3u_path){
         if(want_track ? mdb_playlist_add_subtrack(pid, songpath, track_no, &aerr) : mdb_playlist_add_song_ex(pid, songpath, &aerr)) added++;
         if(aerr){ db_err = 1; break; }
     }
-    int read_err = ferror(fp);
-    fclose(fp);
-    if(pid && added > 0 && !read_err && !db_err){
+    song_res_close(&rs);
+    free(buf);
+    if(pid && added > 0 && !db_err){
         for(int i = 0; i < nclash; i++)
         { int sm = playlist_same_members(d, pid, clash[i]);
           if(sm < 0){ fprintf(stderr, "m3u import: could not compare with playlist %ld - import incomplete, rolled back\n", clash[i]);
-                      sqlite3_exec(d, "ROLLBACK;", 0, 0, 0); return 0; }
-          if(sm){ sqlite3_exec(d, "ROLLBACK;", 0, 0, 0); return 0; } }
-        if(sqlite3_exec(d, "COMMIT;", 0, 0, 0) == SQLITE_OK) return added;
+                      sp_abort(d, "m3uimport", owns_txn); return 0; }
+          if(sm){ sp_abort(d, "m3uimport", owns_txn); return 0; } }
+        if(sp_commit(d, "m3uimport", owns_txn)) return added;
     }
-    sqlite3_exec(d, "ROLLBACK;", 0, 0, 0);
+    sp_abort(d, "m3uimport", owns_txn);
     return 0;
 }
 static int import_m3u_dir_budget(const char *dir, int *budget){
@@ -2588,8 +2753,8 @@ int mdb_upnext(int shuffle, int cur_pos_id, const char *cur_path, mdb_qrow_t *ou
 int mdb_queue_row_valid(int base_id, int ord, const char *path){
     sqlite3 *d = qdb(); if(!d || !path) return -1;
     sqlite3_stmt *q = NULL;
-    if(sqlite3_prepare_v2(d, "SELECT ORD,PATH FROM (SELECT ID,ROW_NUMBER() OVER (ORDER BY ID) AS ORD,PATH FROM LIST_SONG_0) "
-                             "WHERE ID=?1;", -1, &q, NULL) != SQLITE_OK){ if(q) sqlite3_finalize(q); return -1; }
+    if(sqlite3_prepare_v2(d, "SELECT (SELECT COUNT(*) FROM LIST_SONG_0 r WHERE r.ID<=s.ID),s.PATH FROM LIST_SONG_0 s WHERE s.ID=?1;",
+                             -1, &q, NULL) != SQLITE_OK){ if(q) sqlite3_finalize(q); return -1; }
     sqlite3_bind_int(q, 1, base_id);
     int v, rc = sqlite3_step(q);
     if(rc == SQLITE_ROW){

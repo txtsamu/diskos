@@ -34,8 +34,61 @@ static void cpy(char *dst, size_t n, const char *src)
 }
 
 static pthread_mutex_t g_decode_mu = PTHREAD_MUTEX_INITIALIZER;
-void coverart_decode_lock(void){ pthread_mutex_lock(&g_decode_mu); }
-void coverart_decode_unlock(void){ pthread_mutex_unlock(&g_decode_mu); }
+static pthread_cond_t  g_decode_cv = PTHREAD_COND_INITIALIZER;
+static int      g_fg_decoding;
+static int      g_pw_decoding;
+static unsigned g_pw_token;
+
+static void decode_enter_foreground(void)
+{
+    pthread_mutex_lock(&g_decode_mu);
+    while(g_fg_decoding) pthread_cond_wait(&g_decode_cv, &g_decode_mu);
+    if(g_pw_decoding) g_pw_token++;
+    g_fg_decoding = 1;
+    pthread_mutex_unlock(&g_decode_mu);
+}
+
+static void decode_leave_foreground(void)
+{
+    pthread_mutex_lock(&g_decode_mu);
+    g_fg_decoding = 0;
+    pthread_cond_broadcast(&g_decode_cv);
+    pthread_mutex_unlock(&g_decode_mu);
+}
+
+static unsigned decode_enter_prewarm(void)
+{
+    pthread_mutex_lock(&g_decode_mu);
+    if(g_fg_decoding || g_pw_decoding){ pthread_mutex_unlock(&g_decode_mu); return 0; }
+    g_pw_decoding = 1;
+    unsigned tok = ++g_pw_token;
+    pthread_mutex_unlock(&g_decode_mu);
+    return tok;
+}
+
+static int decode_prewarm_owns(unsigned token)
+{
+    pthread_mutex_lock(&g_decode_mu);
+    int ok = g_pw_decoding && g_pw_token == token;
+    pthread_mutex_unlock(&g_decode_mu);
+    return ok;
+}
+
+static void decode_leave_prewarm(void)
+{
+    pthread_mutex_lock(&g_decode_mu);
+    g_pw_decoding = 0;
+    pthread_cond_broadcast(&g_decode_cv);
+    pthread_mutex_unlock(&g_decode_mu);
+}
+
+static int decode_foreground_busy(void)
+{
+    pthread_mutex_lock(&g_decode_mu);
+    int busy = g_fg_decoding;
+    pthread_mutex_unlock(&g_decode_mu);
+    return busy;
+}
 
 static pthread_mutex_t g_art_mu = PTHREAD_MUTEX_INITIALIZER;
 static coverart_job_t g_art_target;
@@ -75,7 +128,7 @@ static void *art_worker(void *arg)
         else if(!job.online_only && E.cache_get(job.track, job.out, job.tout, job.bout) == 0){ rc = 0;
                if(E.cache_key(job.track, fp0, sizeof fp0) != 0) fp0[0] = 0; }
         else { int have_fp = E.cache_key(job.track, fp0, sizeof fp0) == 0;
-               pthread_mutex_lock(&g_decode_mu);
+               decode_enter_foreground();
                rc = job.online_only ? -1 : E.decode(job.track, job.out, job.tout, job.bout, 1, my_gen);
                char np[300];
                if(rc != 0 && rc != -2 && job.online && E.net_have(job.artist, job.album, job.title, np, sizeof np)){
@@ -86,8 +139,8 @@ static void *art_worker(void *arg)
                        if(rc != 0 && (ex == 3 || ex == 4 || ex == 5)) E.net_reject(np);
                    }
                }
-               pthread_mutex_unlock(&g_decode_mu);
-               if(rc == 0 && have_fp && !from_net) E.cache_put_if(job.track, fp0, job.out, job.tout, job.bout); }
+               if(rc == 0 && have_fp && !from_net) E.cache_put_if(job.track, fp0, job.out, job.tout, job.bout);
+               decode_leave_foreground(); }
 
         if(rc == 0 && !from_net && !job.is_clear && accent_stale(job.track, fp0))
             accent_refresh(job.track, fp0, job.out);
@@ -263,16 +316,18 @@ static int thermal_blocked(coverart_wait_t *w){
 
 static int decoder_busy(coverart_wait_t *w){
     int busy; pthread_mutex_lock(&g_art_mu); busy = g_art_inflight; pthread_mutex_unlock(&g_art_mu);
-    if(busy){ wait_for(w, COVERART_WAIT_USEC, 300*1000); return 1; }
+    if(busy || decode_foreground_busy()){ wait_for(w, COVERART_WAIT_USEC, 300*1000); return 1; }
     return 0;
 }
 
 static int prewarm_decode(const char *path, const char *key)
 {
-    pthread_mutex_lock(&g_decode_mu);
+    unsigned token = decode_enter_prewarm();
+    if(token == 0) return -3;
     int r = E.decode(path, COVERART_PW_COVER, COVERART_PW_THUMB, COVERART_PW_BACKDROP, 0, E.cancel_gen());
-    pthread_mutex_unlock(&g_decode_mu);
-    if(r == 0) E.cache_put_if(path, key, COVERART_PW_COVER, COVERART_PW_THUMB, COVERART_PW_BACKDROP);
+    if(r == 0 && decode_prewarm_owns(token))
+        E.cache_put_if(path, key, COVERART_PW_COVER, COVERART_PW_THUMB, COVERART_PW_BACKDROP);
+    decode_leave_prewarm();
     return r;
 }
 
@@ -361,12 +416,13 @@ static void *sharp_worker(void *arg)
 
         char out[64]; snprintf(out, sizeof out, COVERART_SHARP_OUT, gen);
         uint8_t *buf = NULL;
-        coverart_decode_lock();
+        int rc = -1;
+        decode_enter_foreground();
         pthread_mutex_lock(&g_vmu);
         int superseded = g_vgen != gen;
         pthread_mutex_unlock(&g_vmu);
-        int rc = (superseded || E.now_ms() >= deadline) ? -1 : E.decode_saver(path, out, deadline);
-        coverart_decode_unlock();
+        if(!superseded && E.now_ms() < deadline) rc = E.decode_saver(path, out, deadline);
+        decode_leave_foreground();
         if (rc == 0) {
             int fd = open(out, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
             buf = malloc(need);

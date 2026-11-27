@@ -80,9 +80,11 @@ static int plv_gap_size(plv_gap_t *g){
             g->pad[j] = lv_obj_create(g_song_list);
             lv_obj_remove_style_all(g->pad[j]);
             lv_obj_clear_flag(g->pad[j], LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+            lv_obj_add_flag(g->pad[j], LV_OBJ_FLAG_IGNORE_LAYOUT);
             kit_keep(g->pad[j]);
         }
         lv_obj_set_size(g->pad[j], 268, j ? 46 : (n - pads + 1)*52 - 6);
+        lv_obj_set_pos(g->pad[j], 11, g->lo*52 + (j ? (n - pads + j)*52 : 0));
     }
     return pads;
 }
@@ -98,10 +100,11 @@ static void plv_add_row(int i){
         if(!right) return;
         right->lo = i+1; right->hi = gap->hi; right->next = gap->next;
     }
-    int index = lv_obj_get_index(gap->pad[0]);
     lv_obj_t *r = lv_button_create(g_song_list);
     lv_obj_remove_style_all(r);
     lv_obj_set_size(r, 268, 46);
+    lv_obj_set_pos(r, 11, i*52);
+    lv_obj_add_flag(r, LV_OBJ_FLAG_IGNORE_LAYOUT);
     lv_obj_set_style_radius(r, 8, 0);
     lv_obj_set_style_bg_color(r, TC(LIST_PRESSED), LV_STATE_PRESSED);
     lv_obj_set_style_bg_opa(r, LV_OPA_70, LV_STATE_PRESSED);
@@ -137,17 +140,12 @@ static void plv_add_row(int i){
     if(i == gap->lo){
         gap->lo++;
         int pads = plv_gap_size(gap);
-        lv_obj_move_to_index(r, index++);
-        for(int j=0;j<pads;j++) lv_obj_move_to_index(gap->pad[j], index++);
         if(!pads){ *link = gap->next; free(gap); }
         return;
     }
     gap->hi = i;
     int left = plv_gap_size(gap);
-    int tail = right ? plv_gap_size(right) : 0;
-    for(int j=0;j<left;j++) lv_obj_move_to_index(gap->pad[j], index++);
-    lv_obj_move_to_index(r, index++);
-    for(int j=0;j<tail;j++) lv_obj_move_to_index(right->pad[j], index++);
+    if(right) plv_gap_size(right);
     if(left){ if(right) gap->next = right; }
     else { *link = right ? right : gap->next; free(gap); }
 }

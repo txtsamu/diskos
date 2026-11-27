@@ -77,6 +77,7 @@ int dacvol_map(const dacvol_ctl_t *ctl, int level){
 static int cdb_of(const char *s){
     double v = 0;
     if(sscanf(s, "%lf", &v) != 1) return DACVOL_NO_DB;
+    if(!isfinite(v) || v < -3000.0 || v > 3000.0) return DACVOL_NO_DB;
     return (int)lround(v * 100.0);
 }
 static int ends_with(const char *s, const char *suffix){

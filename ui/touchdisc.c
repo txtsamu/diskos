@@ -12,9 +12,11 @@
 struct iev { long sec,usec; uint16_t type,code; int32_t value; };
 int main(void){
     int fb=open("/dev/fb0",O_RDWR);
+    if(fb<0) return 1;
     struct fb_var_screeninfo v; struct fb_fix_screeninfo f;
-    ioctl(fb,FBIOGET_VSCREENINFO,&v); ioctl(fb,FBIOGET_FSCREENINFO,&f);
+    if(ioctl(fb,FBIOGET_VSCREENINFO,&v)<0 || ioctl(fb,FBIOGET_FSCREENINFO,&f)<0){ close(fb); return 1; }
     uint8_t*m=mmap(0,f.smem_len,PROT_READ|PROT_WRITE,MAP_SHARED,fb,0);
+    if(m==MAP_FAILED){ close(fb); return 1; }
     uint8_t*base=m + (size_t)v.yoffset*f.line_length;
     for(unsigned y=0;y<v.yres;y++){ uint32_t*r=(uint32_t*)(base+(size_t)y*f.line_length); for(unsigned x=0;x<v.xres;x++) r[x]=0x00000000; }
     for(int dy=-28;dy<=28;dy++) for(int dx=-28;dx<=28;dx++){ if(dx*dx+dy*dy<=28*28){ int x=180+dx,y=180+dy; if(x>=0&&x<360&&y>=0&&y<360) ((uint32_t*)(base+(size_t)y*f.line_length))[x]=0x00FFFFFF; } }

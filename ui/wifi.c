@@ -125,8 +125,8 @@ static int wifi_ssid_field_eq(const char *fld, int flen, const char *ssid){
 
 static int wifi_lease_ready(const char *status);
 static int wifi_status(char *ssid, int scap, char *ip, int icap){
-    (void)scap; (void)icap;
-    ssid[0] = 0; ip[0] = 0;
+    if(ssid && scap > 0) ssid[0] = 0;
+    if(ip && icap > 0) ip[0] = 0;
     char buf[2048];
     if(!run_cap(WCLI "status 2>/dev/null", buf, sizeof buf)) return 0;
     int connected = (strstr(buf, "wpa_state=COMPLETED") != NULL);
@@ -134,9 +134,12 @@ static int wifi_status(char *ssid, int scap, char *ip, int icap){
     while(l && *l){
         if(!strncmp(l, "ssid=", 5)){
             char *e = strchr(l+5, '\n'); int n = e ? (int)(e - (l+5)) : (int)strlen(l+5);
-            if(wifi_ssid_decode(l+5, n, ssid, 64) < 0) ssid[0] = 0;
+            if(ssid && scap > 0 && wifi_ssid_decode(l+5, n, ssid, scap) < 0) ssid[0] = 0;
         }
-        else if(!strncmp(l, "ip_address=", 11)){ sscanf(l+11, "%31[^\n]", ip); }
+        else if(!strncmp(l, "ip_address=", 11) && ip && icap > 0){
+            size_t n = strcspn(l + 11, "\n");
+            snprintf(ip, (size_t)icap, "%.*s", (int)n, l + 11);
+        }
         l = strchr(l, '\n'); if(l) l++;
     }
     return connected && wifi_lease_ready(buf);
@@ -1081,7 +1084,7 @@ static void scan_fill(void){
     if(!(wifi_radio_on() && wifi_status(cs, sizeof cs, cip, sizeof cip))) cs[0]=0;
     snprintf(g_cur_ssid, sizeof g_cur_ssid, "%s", cs);
 
-    char *buf = run_cap_all(WCLI "scan_results 2>/dev/null", 1 << 20);
+    char *buf = run_cap_all(WCLI "scan_results 2>/dev/null", 1 << 16);
     if(!buf){ list_msg("Couldn't scan Wi-Fi"); return; }
     struct wnet nets[WNET_MAX];
     int rssi = WNET_NO_RSSI, sec = 0;

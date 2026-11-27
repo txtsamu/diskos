@@ -43,6 +43,7 @@
 #include <stdio.h>
 #include <stdarg.h>
 #include <stddef.h>
+#include <limits.h>
 
 #define VR_GET_CPU_INFO     0
 #define VR_SET_DATA_ADDRESS 1
@@ -693,10 +694,15 @@ void jz_download(const char* filename)
         die("Can't open file '%s' for reading", filename);
 
     fseek(f, 0, SEEK_END);
-    int length = ftell(f);
+    long size = ftell(f);
     fseek(f, 0, SEEK_SET);
+    if(size < 0 || size > INT_MAX)
+        die("Can't size file '%s'", filename);
 
-    void* data = malloc(length);
+    int length = (int)size;
+    void* data = malloc(length ? (size_t)length : 1);
+    if(data == NULL)
+        die("Cannot allocate download buffer");
     if(fread(data, length, 1, f) != 1)
         die("Error reading data from file");
     fclose(f);
@@ -723,6 +729,7 @@ void enable_mmc() {
   ensure_usb();
 
   ParameterInfo *policy_param_info = (ParameterInfo*) malloc(sizeof(ParameterInfo) + sizeof(policy_param));
+  if (policy_param_info == NULL) die("Cannot allocate policy parameters");
   policy_param_info->magic = MAGIC_POLICY;
   policy_param_info->size = sizeof(policy_param);
   memset(policy_param_info->data, 0, sizeof(policy_param));
@@ -741,6 +748,7 @@ void enable_mmc() {
   }
 
   ParameterInfo *dbg_param_info = (ParameterInfo*) malloc(sizeof(ParameterInfo) + sizeof(debug_param));
+  if (dbg_param_info == NULL) die("Cannot allocate debug parameters");
   dbg_param_info->magic = MAGIC_DEBUG;
   dbg_param_info->size = sizeof(debug_param);
   debug_param *dbg = (debug_param*)dbg_param_info->data;
@@ -751,6 +759,7 @@ void enable_mmc() {
   dbg->stage2_timeout = 0;
 
   ParameterInfo *mmc_param_info = (ParameterInfo*) malloc(sizeof(ParameterInfo) + sizeof(mmc_param));
+  if (mmc_param_info == NULL) die("Cannot allocate mmc parameters");
   mmc_param_info->magic = MAGIC_MMC;
   mmc_param_info->size = sizeof(mmc_param);
   memset(mmc_param_info->data, 0, sizeof(mmc_param));
@@ -766,6 +775,7 @@ void enable_mmc() {
   memcpy(p + offset, policy_param_info, 4 + 4 + policy_param_info->size);
 
   UpdateCmd *update = (UpdateCmd*) malloc(sizeof(UpdateCmd));
+  if (update == NULL) die("Cannot allocate update command");
   memset(update, 0, sizeof(UpdateCmd));
   update->length = data_size;
 
@@ -797,6 +807,7 @@ void mmc_read(uint32_t offset, uint32_t length, unsigned char* out) {
   }
 
   ReadCmd *read = (ReadCmd*) malloc(sizeof(ReadCmd));
+  if (read == NULL) die("Cannot allocate read command");
   memset(read, 0, sizeof(ReadCmd));
   read->ops = (g_read_ops >= 0) ? (uint32_t)g_read_ops : (uint32_t)(g_med << 16); // --ops overrides; policy selects medium
   read->offset = offset;
@@ -849,7 +860,9 @@ static void send_cfg_blob(const char* file) {
   FILE* f = fopen(file, "rb");
   if(!f) die("can't open cfg blob '%s'", file);
   fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
-  unsigned char* buf = malloc(n);
+  if(n < 0 || n > INT_MAX) die("bad cfg blob size '%s'", file);
+  unsigned char* buf = malloc(n ? (size_t)n : 1);
+  if(buf == NULL) die("Cannot allocate cfg blob buffer");
   if(fread(buf, n, 1, f) != 1) die("read cfg blob error");
   fclose(f);
   UpdateCmd u; memset(&u, 0, sizeof(u)); u.length = (uint32_t)n;
@@ -886,6 +899,7 @@ void probe_ops(void) {
   };
   uint32_t plen = 4096;
   unsigned char *buf = malloc(plen);
+  if (buf == NULL) die("Cannot allocate probe buffer");
   printf("=== ops probe (offset 0, %u bytes/probe) ===\n", plen);
   for (unsigned i = 0; i < sizeof(cands)/sizeof(cands[0]); i++) {
     ReadCmd r; memset(&r, 0, sizeof(r));
@@ -914,15 +928,20 @@ void mmc_read_partition(uint32_t offset, uint32_t length, const char* fname) {
   if (g_cfg1 && g_cfg2) enable_sfcnand_replay(); else enable_mmc();
   if(length == 0)
     die("invalid partition length: %d", length);
+  if ((uint64_t)offset + (uint64_t)length > 0xffffffffu)
+    die("partition range wraps 32 bits: offset 0x%x length 0x%x", offset, length);
 
   printf("dumping parition at offset 0x%x, size 0x%x\n", offset, length);
 
   uint32_t chunk_size = 1024 * 1024 * 2; // 2mb
-  unsigned char chunk[chunk_size];
 
   FILE* f = fopen(fname, "wb");
   if(f == NULL)
     die("Can't open file '%s' for writing", fname);
+
+  unsigned char *chunk = malloc(chunk_size);
+  if (chunk == NULL)
+    die("Cannot allocate dump buffer");
   
   uint32_t cursor = offset;
   uint32_t end = offset + length;
@@ -937,19 +956,24 @@ void mmc_read_partition(uint32_t offset, uint32_t length, const char* fname) {
 
     cursor += read_size;
 
+    double rate_secs = duration ? (double)duration : 1.0;
     printf("%.2f%% completed (%.2fMB/s)\n",
 	   (cursor - offset) / (float)length * 100,
-	   (read_size / 1024 / 1024) / (float)duration);
+	   ((double)read_size / (1024.0 * 1024.0)) / rate_secs);
 
-    if (fwrite(chunk, read_size, 1, f) != 1)
+    if (fwrite(chunk, read_size, 1, f) != 1) {
+      free(chunk);
       die("Failed to write data to %x", fname);
+    }
   }
 
+  free(chunk);
   fclose(f);
 }
 
 void mmc_write(uint32_t offset, uint32_t length, unsigned char* in) {
   WriteCmd *write = (WriteCmd*) malloc(sizeof(WriteCmd));
+  if (write == NULL) die("Cannot allocate write command");
   memset(write, 0, sizeof(WriteCmd));
   write->ops = 0x020000; // mmc
   write->offset = offset;
