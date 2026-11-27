@@ -129,7 +129,7 @@ int  mdb_search(const char *q, const mdb_song_t **out, int cap);
 int  mdb_favorites(mdb_song_t *out, int cap, int stock_order);
 int  mdb_favorite_count(void);
 int  mdb_love_path(int love_id, char *out, int cap);
-void mdb_record_play(const char *path);
+int  mdb_record_play(const char *path);
 int  mdb_stats_count(int by_recent);
 int  mdb_mostplayed(mdb_song_t *out, int cap);
 int  mdb_recent(mdb_song_t *out, int cap);
@@ -162,7 +162,7 @@ int  mdb_import_m3u_sd(const char *root);
 int  mdb_split_artists(const char *raw, char toks[][MDB_STR], int cap);
 
 int  mdb_song_accent(const char *path);
-void mdb_set_song_accent(const char *path, int rgb, const char *cover_key);
+int  mdb_set_song_accent(const char *path, int rgb, const char *cover_key);
 int  mdb_song_accent_fresh(const char *path, const char *cover_key);
 int  mdb_prewarm_next(int after_id, int *id, char *path, int cap);
 

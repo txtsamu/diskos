@@ -109,7 +109,8 @@ static int accent_stale(const char *track, const char *key)
 static void accent_refresh(const char *track, const char *key, const char *cover)
 {
     uint32_t rgb;
-    if(coverart_accent_from_bmp(cover, &rgb)) E.accent_put(track, (int)(rgb & 0xFFFFFF), key);
+    if(coverart_accent_from_bmp(cover, &rgb) && !E.accent_put(track, (int)(rgb & 0xFFFFFF), key))
+        fprintf(stderr, "coverart: accent not saved for '%s'\n", track);
 }
 
 static void *art_worker(void *arg)

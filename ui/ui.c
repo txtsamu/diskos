@@ -1582,7 +1582,8 @@ void ui_update(const player_view_t *st, const player_evidence_t *ev)
 
     if(st->state==2 && st->path[0] && strcmp(g_stat_path, st->path) != 0){
         copy_cstr(g_stat_path, sizeof g_stat_path, st->path);
-        if(!mdb_is_book_path(st->path)) mdb_record_play(st->path);
+        if(!mdb_is_book_path(st->path) && !mdb_record_play(st->path))
+            fprintf(stderr, "musicdb: play stat not recorded for '%s'\n", st->path);
     }
 
     set_label_text_changed(title, st->title[0] ? st->title : "Untitled");

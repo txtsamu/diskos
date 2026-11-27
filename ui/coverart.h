@@ -67,7 +67,7 @@ struct coverart_env {
     int      (*accent_is_static)(void);
     int      (*accent_get)(const char *track);
     int      (*accent_fresh)(const char *track, const char *key);
-    void     (*accent_put)(const char *track, int rgb, const char *key);
+    int      (*accent_put)(const char *track, int rgb, const char *key);
     int      (*next_song)(int after_id, int *id, char *path, int cap);
     int      (*temp_dc)(void);
     int      (*charging)(void);

@@ -116,9 +116,10 @@ static int fk_net_take_ready(char *track, int cap){
 static int fk_static(void){ return g_static; }
 static int fk_acc_get(const char *track){ (void)track; return g_stored_accent; }
 static int fk_acc_fresh(const char *track, const char *key){ (void)track; (void)key; return g_fresh; }
-static void fk_acc_put(const char *track, int rgb, const char *key){
+static int fk_acc_put(const char *track, int rgb, const char *key){
     if(n_acc_put < 8){ snprintf(g_acc[n_acc_put].track, sizeof g_acc[0].track, "%s", track); g_acc[n_acc_put].rgb = rgb; snprintf(g_acc[n_acc_put].key, sizeof g_acc[0].key, "%s", key); }
     n_acc_put++;
+    return 1;
 }
 static int fk_next(int after, int *id, char *path, int cap){
     for(int i = 0; i < g_next_n; i++) if(g_next_ids[i] > after){ *id = g_next_ids[i]; snprintf(path, (size_t)cap, "%s", g_next_paths[i]); return 1; }

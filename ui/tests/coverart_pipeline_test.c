@@ -36,11 +36,12 @@ static int g_io = 1, g_idle = 1, g_temp = 300;
 static int st_find(const char *track){ for(int i = 0; i < g_nstore; i++) if(!strcmp(g_store[i].track, track)) return i; return -1; }
 static int acc_get(const char *track){ int i = st_find(track); return i < 0 ? 0 : g_store[i].rgb; }
 static int acc_fresh(const char *track, const char *key){ int i = st_find(track); return i >= 0 && g_store[i].rgb && !strcmp(g_store[i].key, key); }
-static void acc_put(const char *track, int rgb, const char *key){
+static int acc_put(const char *track, int rgb, const char *key){
     int i = st_find(track);
     if(i < 0){ assert(g_nstore < 16); i = g_nstore++; snprintf(g_store[i].track, sizeof g_store[i].track, "%s", track); }
     g_store[i].rgb = rgb; snprintf(g_store[i].key, sizeof g_store[i].key, "%s", key);
     g_n_acc_put++;
+    return 1;
 }
 static int is_static(void){ return g_static; }
 static int net_have(const char *a, const char *b, const char *c, char *out, int cap){ (void)a; (void)b; (void)c; if(!g_net_ret) return 0; snprintf(out, (size_t)cap, "%s", g_net_path); return 1; }
