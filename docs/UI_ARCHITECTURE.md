@@ -178,7 +178,11 @@ capture, one async handle and one deferred reaper:
 - `command_run()` waits up to a timeout and kills the whole group on expiry. It never blocks in `waitpid` on a child
   stuck in D-state.
 - `command_capture()` and `command_capture_shell()` collect bounded stdout, report a truncation flag, and use
-  non-blocking reads so a grandchild holding the pipe cannot stall the caller.
+  non-blocking reads so a grandchild holding the pipe cannot stall the caller. The pipe stays open while the child
+  runs, so a byte that arrives after the buffer filled exactly still sets truncation instead of reading as an exact fit.
+- `command_spawn_lifetime()` starts a child that must die with the UI. `posix_spawn` cannot set `PR_SET_PDEATHSIG`, so
+  this path uses `fork`, keeps its own process group and checks the parent after the call. The `wpa_cli -a` listener
+  uses it.
 - `command_child_start()`, `command_child_poll()`, `command_child_abort()`, `command_child_exit()` and
   `command_child_len()` are the handle-based async path for work that must not block the main thread.
 - `command_reap_sweep()` drains the single deferred pool, fed by `command_abort()`, `command_run_kill()` and
@@ -205,6 +209,8 @@ include and no screen calls, so the feel rules can be tested on host.
   and `gesture_release(seek_consumed)` returns the remaining routing. The adapter must keep that order.
 - A saver wake press is consumed at press time, and the matching release is swallowed inside the module, so waking the
   screen cannot also fire a back or quick-settings swipe.
+- A library letter tick is reported only for a rim move inside `RIM_ANG_LIMIT`. A rejected large jump updates the angle
+  baseline without touching the letter overlay.
 
 Tests: `ui/tests/gesture_test.c` (edge back, album wall drag, rim candidate and radial rejection, overscroll clamp and
 spring, cover tap versus seek versus navigation).
@@ -217,11 +223,13 @@ descriptor that comes back.
 - `coverart_art_key()` builds the album key from album and directory, or the path itself for a book.
 - `coverart_sync()` compares request identity (path, token, generation), owns the `title_ready` to `online_only`
   fallback, holds an already-applied key, and returns `IDLE`, `HOLD`, `LOADING` or `CLEAR`.
-- `coverart_take()` returns the next `SHOW` or `CLEAR`, and the two-slot `/tmp/{cover,thumb,backdrop}%d.bmp` ping-pong
-  lives here, so a slot is never handed out while it is displayed.
+- `coverart_take(online_art, ...)` returns the next `SHOW` or `CLEAR`, and the two-slot `/tmp/{cover,thumb,backdrop}%d.bmp`
+  ping-pong lives here, so a slot is never handed out while it is displayed. It takes the current online-art setting, so a
+  setting change applies to a request already queued.
 - `nowplay_art_applied()` marks an applied art generation. The next `nowplay_publish()` runs the art, track and menu
   sinks once for it, which replaces the hand-rolled `home_set_art_src` / `home_set_backdrop` / `saver_set_track` /
-  `npmenu_set` fan-out that used to sit in `main.c`.
+  `npmenu_set` fan-out that used to sit in `main.c`. An apply that happens inside the `view` sink is caught after that
+  sink returns and forces one republish, so the art cannot be published before the screen has the new track.
 
 `ui.c` keeps the LVGL objects and the loading or clear rendering only. `main.c` no longer polls `ui_take_art_applied()`.
 
@@ -277,7 +285,8 @@ and sends user actions.
   association. A `wpa_cli` `DISCONNECTED` during release or acquire moves to `FAILED`, and `CONNECTED` retries.
 - `struct wifisup_env` carries the clock, config, radio status and actions, capture and run, IPv4, signals, the event
   helper and the UI hooks. `main.c` supplies the Disc adapters; `wifisup_test` supplies fakes and a fake `/proc` and
-  rfkill tree.
+  rfkill tree. The Disc adapter runs `wifi_down.sh` synchronously with a 2 s bound, so the next supervise tick sees the
+  radio actually down and does not start a second teardown.
 - The `wpa_cli -a` event listener is spawned with `command_spawn_lifetime()`, so it keeps its own process group and
   dies with the UI instead of surviving a crash and feeding duplicate lease events.
 
@@ -295,7 +304,8 @@ and backoff, event transitions, Bluetooth priority, connectivity verdict).
   time, that readiness call and `!bootstate_starting()`, so the splash cannot disappear before the UI can paint.
 - `splash_active()` stays true through the fade. While it is true the main loop holds `wifisup_supervise()`, and the
   SD gate defers coldplug, art retry, cover art prewarm and Album Wall prewarm seed, polling in the meantime. The art
-  timer is paused and resumed with one immediate poll after the fade.
+  timer is paused and resumed with one immediate poll after the fade. The hold survives the idle-pause resync, and the
+  resume waits until the screen is on.
 - The watchdog disarm, the first-frame log, the status poll and `hwclock -s` are not deferred.
 
 Tests: `ui/tests/splash_test.c` (the fade predicate: minimum time, readiness and boot state).

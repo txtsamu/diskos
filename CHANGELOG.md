@@ -114,6 +114,17 @@ Changes in this fork since 1.2.1. Flashed and checked on a Snowsky Disc running 
 
 ### Fixed
 
+- **Post-merge regressions from the module consolidation (`82ffa18`).** Bounded capture no longer reports an exact fit
+  when the buffer fills exactly and another byte follows: the pipe stays open on `EAGAIN`, a late byte sets the truncation
+  flag, and `pipe2(O_CLOEXEC)` replaces the plain pipe. `command_run()` fails at once on `ECHILD` instead of spinning to
+  its timeout, blocks `SIGALRM` across the abort, and `spawn_at()` keeps the pass-through descriptor at fd 3 when it
+  starts there. The art timer stays paused through the splash instead of the idle-pause resync resuming it, the art resume
+  waits for the screen to be on, `coverart_take()` reads the current online-art setting instead of the value captured when
+  the request was queued, and a rim letter tick only fires inside the angular limit. An art apply inside the `view` sink
+  now republishes once instead of being dropped, and clearing art only signals a publish when something was actually
+  cleared, which removes a feedback loop. Flashed to the V2.57 Disc, and the installer verified the written image:
+  image md5 `04d80ed4a854157f81e109f36f40a37b`, UI md5 `21c3f99ca03d054b72a3a5526555fce7`, size 5528880. The
+  running UI after the first boot is still to be checked.
 - **USB Audio & multi-step mode switch polish (`ui/outroute.c`, `ui/srcswitch.c`, `ui/main.c`):**
   - Faster USB Audio bringup: skips the 500 ms `OUT_QUIET_MS` wait when already paused, polls `/proc/asound/card1/usbid`
     every 100 ms (was 250 ms), and reports `"USB DAC connected"` as soon as the card enumerates while keeping the 1 s settle
