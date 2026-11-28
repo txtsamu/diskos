@@ -260,6 +260,12 @@ command_spawn_test_SRCS := ../command_spawn.c command_spawn_test.c
 command_spawn_test_DEPS := ../command_spawn.h
 command_spawn_test_FLAGS := -pthread
 
+TESTS += wifisup_test
+wifisup_test_SRCS := ../wifisup.c wifisup_test.c
+wifisup_test_DEPS := ../wifisup.h
+wifisup_test_DEFS := -D_GNU_SOURCE -DWIFISUP_PROC_ROOT='"$(TMPABS)/wifisup_test/proc"' \
+  -DWIFISUP_RFKILL_ROOT='"$(TMPABS)/wifisup_test/rfkill"' -DWIFISUP_TMP_DIR='"$(TMPABS)/wifisup_test/tmp"'
+
 TESTS := $(sort $(TESTS))
 
 sqlite3_host.o: ../sqlite3.c ../sqlite3.h
