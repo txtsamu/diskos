@@ -484,9 +484,11 @@ static void wifi_lease_step(void){
     uint32_t input = t - idle;
     int intent_changed = g_step_intent != g_intent_epoch;
     if(intent_changed || g_step_player != gen || g_step_want_prev != want_now ||
-       (lit && !g_step_lit_prev) || g_step_screen_prev != screen || input != g_step_input_prev)
-        wifi_lease_retry_reset();
+       (lit && !g_step_lit_prev) || g_step_screen_prev != screen || input != g_step_input_prev){
+        if(g_lease.phase != WIFISUP_LEASE_FAILED) wifi_lease_retry_reset();
+    }
     if(intent_changed){
+        wifi_lease_retry_reset();
         wifi_lease_backoff_reset();
         g_lease_check = tick() - LEASE_FAIL_MIN_MS;
     }

@@ -103,6 +103,16 @@ static void prune_sheds_the_oldest_image_until_under_quota(void){
     assert(!exists("hhh.jpg") && exists("iii.jpg") && exists("jjj.jpg"));
 }
 
+static void small_negative_skew_is_treated_as_fresh(void){
+    clean();
+    put_file("skew.none", 0, 5);
+    assert(recent_miss("skew"));
+    put_file("fresh.jpg", 40LL*1024*1024, 5);
+    put_file("old.jpg", 40LL*1024*1024, -(3600*24*2));
+    prune();
+    assert(exists("skew.none") && exists("fresh.jpg") && !exists("old.jpg"));
+}
+
 int main(void){
     assert(mkdir(NETART_SD_ROOT, 0755) == 0 || access(NETART_SD_ROOT, F_OK) == 0);
     assert(mkdir(NETART_DIR, 0755) == 0 || access(NETART_DIR, F_OK) == 0);
@@ -111,6 +121,7 @@ int main(void){
     prune_deletes_a_future_dated_image_first();
     prune_never_deletes_a_recent_image();
     prune_sheds_the_oldest_image_until_under_quota();
+    small_negative_skew_is_treated_as_fresh();
     clean();
     puts("ok");
     return 0;

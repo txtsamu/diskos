@@ -108,12 +108,29 @@ static void test_import(void){
     unlink(path);
 }
 
+static void test_import_while_ui_read_open(void){
+    sqlite3 *ui_db = mdb_core_db();
+    CHECK(ui_db != NULL, "ui db available");
+    CHECK(sqlite3_exec(ui_db, "SAVEPOINT ui_read;", NULL, NULL, NULL) == SQLITE_OK, "ui savepoint opened");
+    const char *path = MDB_TEST_DIR "/concurrent.m3u";
+    FILE *f = fopen(path, "w");
+    if(!f) exit(2);
+    fprintf(f, "#EXTM3U\n#PLAYLIST:Concurrent Import\n/mnt/mmc/Music/Album/exact.flac\n");
+    fclose(f);
+    CHECK(mdb_import_m3u_dir(MDB_TEST_DIR) == 1, "import succeeds on dedicated connection while ui savepoint is active");
+    CHECK(sqlite3_exec(ui_db, "RELEASE ui_read;", NULL, NULL, NULL) == SQLITE_OK, "ui savepoint still intact after import");
+    long pid = playlist_id("Concurrent Import");
+    CHECK(pid > 0 && mdb_playlist_count(pid) == 1, "concurrent playlist visible with 1 track");
+    unlink(path);
+}
+
 int main(void){
     CHECK(mdb_core_set_path(MDB_TEST_DB) == 1, "core path injected before open");
     CHECK(!strcmp(mdb_core_path(), MDB_TEST_DB), "core reports the injected path");
     setup();
     test_wal();
     test_import();
+    test_import_while_ui_read_open();
     if(fails){ printf("m3u_test: %d FAILED\n", fails); return 1; }
     printf("m3u_test: ALL PASS\n");
     return 0;

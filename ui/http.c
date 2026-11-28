@@ -15,20 +15,21 @@
 
 static pthread_once_t g_once = PTHREAD_ONCE_INIT;
 static pthread_key_t g_key;
-static pthread_mutex_t g_share_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_share_locks[CURL_LOCK_DATA_LAST];
 static CURLSH *g_share;
 
 static void share_lock(CURL *h, curl_lock_data d, curl_lock_access a, void *u){
-    (void)h; (void)d; (void)a; (void)u;
-    pthread_mutex_lock(&g_share_lock);
+    (void)h; (void)a; (void)u;
+    if((unsigned)d < CURL_LOCK_DATA_LAST) pthread_mutex_lock(&g_share_locks[d]);
 }
 static void share_unlock(CURL *h, curl_lock_data d, curl_lock_access a, void *u){
-    (void)h; (void)d; (void)a; (void)u;
-    pthread_mutex_unlock(&g_share_lock);
+    (void)h; (void)a; (void)u;
+    if((unsigned)d < CURL_LOCK_DATA_LAST) pthread_mutex_unlock(&g_share_locks[d]);
 }
 static void handle_free(void *p){ if(p) curl_easy_cleanup((CURL *)p); }
 static void global_init(void){
     curl_global_init(CURL_GLOBAL_DEFAULT);
+    for(int i = 0; i < CURL_LOCK_DATA_LAST; i++) pthread_mutex_init(&g_share_locks[i], NULL);
     g_share = curl_share_init();
     if(g_share){
         curl_share_setopt(g_share, CURLSHOPT_LOCKFUNC, share_lock);

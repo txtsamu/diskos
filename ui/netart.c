@@ -92,9 +92,11 @@ static int key_for(const char *artist, const char *what, int by_album, char *hex
 }
 static int file_ok(const char *p){ struct stat st; return stat(p, &st) == 0 && S_ISREG(st.st_mode) && st.st_size >= 64; }
 #define NA_MAX_AGE (100LL * 365 * 24 * 3600)
+#define NA_SKEW_GRACE 60LL
 static long long age_secs(time_t now, time_t t){
     long long age = (long long)now - (long long)t;
-    return age < 0 ? NA_MAX_AGE : age;
+    if(age < -NA_SKEW_GRACE) return NA_MAX_AGE;
+    return age < 0 ? 0 : age;
 }
 static int recent_miss(const char *hex){
     char p[300]; struct stat st;
@@ -207,7 +209,12 @@ static void prune(void){
         else if(total <= NETART_MAX_BYTES || v[i].age < NETART_KEEP_SECS) continue;
         char p[300]; snprintf(p, sizeof p, "%s/%s", NETART_DIR, v[i].name);
         pthread_mutex_lock(&g_file_mu);
-        int gone = unlink(p) == 0;
+        struct stat st;
+        int gone = 0;
+        if(stat(p, &st) == 0){
+            long long age = age_secs(time(NULL), st.st_mtime);
+            if(v[i].miss ? age >= NETART_MISS_SECS : age >= NETART_KEEP_SECS) gone = unlink(p) == 0;
+        }
         pthread_mutex_unlock(&g_file_mu);
         if(gone) total -= v[i].sz;
     }

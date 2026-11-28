@@ -339,6 +339,20 @@ static void failed_state_backs_off_status_captures(void){
     assert(calls >= 3 && calls <= 6);
 }
 
+static void ui_input_during_failed_does_not_starve_retry(void){
+    setup();
+    enter_release_failure();
+    int base = g_status_calls;
+    uint32_t start = g_now;
+    for(int i = 1; i <= 150; i++){
+        g_now = start + (uint32_t)i * 200;
+        g_input_at = g_now;
+        wifisup_step();
+    }
+    int calls = status_calls_since(base);
+    assert(calls >= 3 && calls <= 6);
+}
+
 static void intent_bump_restores_failed_retry(void){
     setup();
     enter_release_failure();
@@ -452,6 +466,7 @@ int main(void){
     disconnected_fails_and_connected_retries();
     disconnected_during_release_fails();
     failed_state_backs_off_status_captures();
+    ui_input_during_failed_does_not_starve_retry();
     intent_bump_restores_failed_retry();
     ready_transition_resets_failed_backoff();
     event_listener_respawn_backs_off();

@@ -186,8 +186,8 @@ int mdb_playlist_sync_registry(void){
     return 0;
 }
 
-long mdb_playlist_create(const char *name){
-    sqlite3 *d = mdb_core_db(); if(!d) return 0;
+static long playlist_create_on(sqlite3 *d, const char *name){
+    if(!d) return 0;
     char nm[MDB_STR]; snprintf(nm, sizeof nm, "%s", name ? name : ""); trim(nm); name = nm;
     sqlite3_exec(d, "CREATE TABLE IF NOT EXISTS PLAYLIST_INFO "
                     "(ID INTEGER PRIMARY KEY AUTOINCREMENT, NAME TEXT, ADD_TIME INT8);", 0, 0, 0);
@@ -244,6 +244,9 @@ long mdb_playlist_create(const char *name){
     if(ok && mdb_core_sp_commit(d, "plcreate", owns_txn)) return (long)id;
     mdb_core_sp_abort(d, "plcreate", owns_txn);
     return 0;
+}
+long mdb_playlist_create(const char *name){
+    return playlist_create_on(mdb_core_db(), name);
 }
 static int pl_insert_step(sqlite3_stmt *st, long pid, const char *path, int track, int has_track){
     if(sqlite3_reset(st) != SQLITE_OK) return 0;
@@ -584,9 +587,8 @@ int mdb_playlist_count(long pid){
     return n;
 }
 
-static long playlist_id_by_file_name(const char *stem){
-    if(!strchr(stem, '_')) return 0;
-    sqlite3 *d = mdb_core_db(); if(!d) return 0;
+static long playlist_id_by_file_name_on(sqlite3 *d, const char *stem){
+    if(!d || !strchr(stem, '_')) return 0;
     sqlite3_stmt *st; long id = 0; int hits = 0;
     if(sqlite3_prepare_v2(d, "SELECT ID, NAME FROM PLAYLIST_INFO;", -1, &st, NULL) != SQLITE_OK) return 0;
     while(sqlite3_step(st) == SQLITE_ROW){
@@ -886,7 +888,17 @@ static void m3u_ctx_sfx(sqlite3 *d, m3u_ctx_t *c){
     c->sfx_tried = 1;
     if(m3u_sfx_build(d, &c->sfx)){ c->sfx_ready = 1; c->rs.sfx = &c->sfx; }
 }
-static int import_m3u_file(const char *m3u_path, m3u_ctx_t *c){
+static sqlite3 *m3u_open_db(void){
+    if(!mdb_core_db()) return NULL;
+    sqlite3 *d = NULL;
+    if(sqlite3_open_v2(mdb_core_path(), &d, SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX, NULL) != SQLITE_OK){
+        if(d) sqlite3_close_v2(d);
+        return NULL;
+    }
+    sqlite3_busy_timeout(d, 2000);
+    return d;
+}
+static int import_m3u_file(sqlite3 *d, const char *m3u_path, m3u_ctx_t *c){
     FILE *fp = fopen(m3u_path, "r"); if(!fp) return 0;
     struct stat fst;
     if(fstat(fileno(fp), &fst) != 0 || fst.st_size > M3U_MAX_BYTES){ fclose(fp); return 0; }
@@ -941,7 +953,7 @@ static int import_m3u_file(const char *m3u_path, m3u_ctx_t *c){
     int read_err = ferror(fp) || fgetc(fp) != EOF;
     fclose(fp);
     if(read_err){ free(buf); return 0; }
-    sqlite3 *d = mdb_core_db(); if(!d){ free(buf); return 0; }
+    if(!d){ free(buf); return 0; }
     m3u_ctx_sfx(d, c);
     m3u_entry_t *ent = NULL; int nent = 0, cap_ent = 0, db_err = 0;
     int pend_track = 0, has_pend = 0;
@@ -988,6 +1000,8 @@ static int import_m3u_file(const char *m3u_path, m3u_ctx_t *c){
     }
     free(buf);
     if(db_err || nent == 0){ m3u_entries_free(ent, nent); return 0; }
+    int owns_txn;
+    if(!mdb_core_sp_begin(d, "m3uimport", &owns_txn)){ m3u_entries_free(ent, nent); return 0; }
     long clash[M3U_CLASH_MAX]; int nclash = 0;
     char cname[MDB_STR];
     snprintf(cname, sizeof cname, "%s", name);
@@ -1007,28 +1021,26 @@ static int import_m3u_file(const char *m3u_path, m3u_ctx_t *c){
           }
           sqlite3_finalize(ns);
       }
-      if(rc != SQLITE_DONE){ m3u_entries_free(ent, nent); return 0; }
+      if(rc != SQLITE_DONE){ m3u_entries_free(ent, nent); mdb_core_sp_abort(d, "m3uimport", owns_txn); return 0; }
       (void)nl;
       if(!used[1] && !from_directive){
-          long id0 = playlist_id_by_file_name(name);
+          long id0 = playlist_id_by_file_name_on(d, name);
           if(id0 > 0 && nclash < M3U_CLASH_MAX){ used[1] = 1; clash[nclash++] = id0; }
       }
       if(used[1]){
           int k = 2; while(k < M3U_CLASH_MAX && used[k]) k++;
-          if(k >= M3U_CLASH_MAX){ m3u_entries_free(ent, nent); return 0; }
+          if(k >= M3U_CLASH_MAX){ m3u_entries_free(ent, nent); mdb_core_sp_abort(d, "m3uimport", owns_txn); return 0; }
           snprintf(cname, sizeof cname, "%s (%d)", nb, k);
       }
     }
-    int owns_txn;
-    if(!mdb_core_sp_begin(d, "m3uimport", &owns_txn)){ m3u_entries_free(ent, nent); return 0; }
     long pid = 0; int added = 0;
     for(int i = 0; i < nent; i++){
-        if(!pid){ pid = mdb_playlist_create(cname); if(pid<=0){ db_err = 1; break; } }
+        if(!pid){ pid = playlist_create_on(d, cname); if(pid<=0){ db_err = 1; break; } }
         int ok = ent[i].want_track
             ? pl_insert_step(c->add_subtrack, pid, ent[i].path, ent[i].track, 1)
             : pl_insert_step(c->add_song, pid, ent[i].path, 0, 0);
         if(!ok){ db_err = 1; break; }
-        added++;
+        if(sqlite3_changes(d) > 0) added++;
     }
     m3u_entries_free(ent, nent);
     if(pid && added > 0 && !db_err){
@@ -1042,10 +1054,10 @@ static int import_m3u_file(const char *m3u_path, m3u_ctx_t *c){
     mdb_core_sp_abort(d, "m3uimport", owns_txn);
     return 0;
 }
-static int import_m3u_dir_budget(const char *dir, int *budget, m3u_ctx_t *c){
-    DIR *d = opendir(dir); if(!d) return 0;
+static int import_m3u_dir_budget(sqlite3 *d, const char *dir, int *budget, m3u_ctx_t *c){
+    DIR *dp = opendir(dir); if(!dp) return 0;
     int total = 0; struct dirent *e;
-    while((!budget || (budget[0] > 0 && budget[1] > 0)) && (e = readdir(d))){
+    while((!budget || (budget[0] > 0 && budget[1] > 0)) && (e = readdir(dp))){
         if(budget) budget[1]--;
         const char *n = e->d_name; int L = (int)strlen(n);
         int ism3u = (L>4 && !strcasecmp(n+L-4, ".m3u")) || (L>5 && !strcasecmp(n+L-5, ".m3u8"));
@@ -1053,17 +1065,18 @@ static int import_m3u_dir_budget(const char *dir, int *budget, m3u_ctx_t *c){
         char path[600];
         if(snprintf(path, sizeof path, "%s/%s", dir, n) >= (int)sizeof path) continue;
         if(budget) budget[0]--;
-        if(import_m3u_file(path, c) > 0) total++;
+        if(import_m3u_file(d, path, c) > 0) total++;
     }
-    closedir(d);
+    closedir(dp);
     return total;
 }
 static int mdb_import_m3u_dir_leased(const char *dir){
-    sqlite3 *d = mdb_core_db(); if(!d) return 0;
+    sqlite3 *d = m3u_open_db(); if(!d) return 0;
     m3u_ctx_t c;
-    if(!m3u_ctx_open(d, &c)) return 0;
-    int total = import_m3u_dir_budget(dir, NULL, &c);
+    if(!m3u_ctx_open(d, &c)){ sqlite3_close_v2(d); return 0; }
+    int total = import_m3u_dir_budget(d, dir, NULL, &c);
     m3u_ctx_close(&c);
+    sqlite3_close_v2(d);
     return total;
 }
 
@@ -1071,14 +1084,14 @@ static int mdb_import_m3u_dir_leased(const char *dir){
 #define M3U_WALK_DIRS    4096
 #define M3U_WALK_FILES   512
 #define M3U_WALK_ENTRIES 65536
-static void import_m3u_walk(const char *dir, int depth, int *budget, int *total, m3u_ctx_t *c){
+static void import_m3u_walk(sqlite3 *d, const char *dir, int depth, int *budget, int *total, m3u_ctx_t *c){
     if(budget[0] <= 0 || budget[1] <= 0 || budget[2] <= 0) return;
     budget[0]--;
-    *total += import_m3u_dir_budget(dir, budget + 1, c);
+    *total += import_m3u_dir_budget(d, dir, budget + 1, c);
     if(depth >= M3U_WALK_DEPTH) return;
-    DIR *d = opendir(dir); if(!d) return;
+    DIR *dp = opendir(dir); if(!dp) return;
     struct dirent *e;
-    while(budget[0] > 0 && budget[2] > 0 && (e = readdir(d))){
+    while(budget[0] > 0 && budget[2] > 0 && (e = readdir(dp))){
         budget[2]--;
         const char *nm = e->d_name;
         if(nm[0] == '.' || !strcasecmp(nm, "System Volume Information")) continue;
@@ -1086,17 +1099,18 @@ static void import_m3u_walk(const char *dir, int depth, int *budget, int *total,
         if(snprintf(path, sizeof path, "%s/%s", dir, nm) >= (int)sizeof path) continue;
         int isdir = e->d_type == DT_DIR;
         if(e->d_type == DT_UNKNOWN){ struct stat st; isdir = lstat(path, &st) == 0 && S_ISDIR(st.st_mode); }
-        if(isdir) import_m3u_walk(path, depth + 1, budget, total, c);
+        if(isdir) import_m3u_walk(d, path, depth + 1, budget, total, c);
     }
-    closedir(d);
+    closedir(dp);
 }
 static int mdb_import_m3u_sd_leased(const char *root){
-    sqlite3 *d = mdb_core_db(); if(!d) return 0;
+    sqlite3 *d = m3u_open_db(); if(!d) return 0;
     m3u_ctx_t c;
-    if(!m3u_ctx_open(d, &c)) return 0;
+    if(!m3u_ctx_open(d, &c)){ sqlite3_close_v2(d); return 0; }
     int budget[3] = { M3U_WALK_DIRS, M3U_WALK_FILES, M3U_WALK_ENTRIES }, total = 0;
-    import_m3u_walk(root, 0, budget, &total, &c);
+    import_m3u_walk(d, root, 0, budget, &total, &c);
     m3u_ctx_close(&c);
+    sqlite3_close_v2(d);
     return total;
 }
 

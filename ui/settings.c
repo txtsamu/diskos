@@ -229,6 +229,7 @@ static int tz_install(const char *zone){
     char *a[] = { "hwclock", "-w", NULL };
     if(command_run(a, 4000) != 0){
         if(on) tz_write(obuf, on);
+        else unlink("/usr/data/localtime");
         return -1;
     }
     return 0;
