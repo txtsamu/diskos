@@ -232,6 +232,11 @@ vbus_test_DEPS := ../vbus.h
 vbus_test_DEFS := -D_GNU_SOURCE -DVBUS_TEST_DIR='"$(TMP)/vbus_test/vbus"' -DVBUS_UDC_STATE_GLOB='"$(TMP)/vbus_test/vbus/*_state"'
 vbus_test_PRE := mkdir -p $(TMP)/vbus_test/vbus
 
+TESTS += gesture_test
+gesture_test_SRCS := ../gesture.c gesture_test.c
+gesture_test_DEPS := ../gesture.h
+gesture_test_LIBS := -lm
+
 TESTS := $(sort $(TESTS))
 
 sqlite3_host.o: ../sqlite3.c ../sqlite3.h

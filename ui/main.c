@@ -51,6 +51,7 @@
 #include "booksess.h"
 #include "handoff.h"
 #include "anim.h"
+#include "gesture.h"
 #include "ipc.h"
 #include "opustitle_worker.h"
 #include "fwcaps.h"
@@ -112,9 +113,6 @@ static lv_obj_t   *g_dbgdot = NULL;
 static int         g_dbg = 0;
 
 #define SWIPE_THRESH_DEFAULT 60
-#define BACK_START_MAX_X 64
-#define NP_NAV_DIST 95
-#define NP_NAV_STRAIGHT 3
 static int g_swipe_thresh = SWIPE_THRESH_DEFAULT;
 
 int ui_get_swipe_thresh(void){ return g_swipe_thresh; }
@@ -1137,22 +1135,6 @@ static void timekeep_boot(void){
 
 int ui_run_bounded(char *const argv[], int timeout_ms){ return run_bounded(argv, timeout_ms); }
 
-#define RIM_R_MIN       146
-#define RIM_R_MAX       182
-#define RIM_REL_R_MIN   122
-#define RIM_COMMIT_TANG 22.0f
-#define RIM_PX_PER_RAD  180.0f
-#define RIM_ALB_PER_RAD 1.5f
-#define RIM_MAX_OVER    34
-enum { RIM_IDLE, RIM_CAND, RIM_OWN };
-static int       rim_state = RIM_IDLE;
-static float     rim_last_ang = 0;
-static int       rim_sx = 0, rim_sy = 0;
-static float     rim_accum = 0;
-static uint32_t  rim_last_ms = 0;
-static lv_obj_t *rim_scroller = NULL;
-static int       rim_cover = 0;
-
 static lv_obj_t *ui_active_scroller(void){
     switch(screen_current()){
         case SCR_LIBRARY: return library_scroller();
@@ -1162,95 +1144,38 @@ static lv_obj_t *ui_active_scroller(void){
         default:          return NULL;
     }
 }
-static float rim_ang(int x, int y){ return atan2f((float)(y-180), (float)(x-180)); }
-static float rim_wrap(float d){ if(d>(float)M_PI) d-=2.0f*(float)M_PI; else if(d<-(float)M_PI) d+=2.0f*(float)M_PI; return d; }
 
-static void rim_press(int x, int y){
-    rim_state = RIM_IDLE; rim_scroller = NULL; rim_cover = 0;
-    int dx=x-180, dy=y-180; float r=sqrtf((float)(dx*dx+dy*dy));
-    if(r < RIM_R_MIN || r > RIM_R_MAX) return;
-    if(screen_current()==SCR_ALBUMWALL){
-        rim_cover=1; rim_sx=x; rim_sy=y; rim_last_ang=rim_ang(x,y);
-        rim_accum=0; rim_last_ms=lv_tick_get(); rim_state=RIM_CAND; return;
+static gesture_t g_gest;
+
+static int gest_screen_of(int scr){
+    switch(scr){
+        case SCR_HOME:       return GEST_SCR_HOME;
+        case SCR_LIBRARY:    return GEST_SCR_LIBRARY;
+        case SCR_NOWPLAYING: return GEST_SCR_NOWPLAYING;
+        case SCR_SAVER:      return GEST_SCR_SAVER;
+        case SCR_QUICK:      return GEST_SCR_QUICK;
+        case SCR_ALBUMWALL:  return GEST_SCR_ALBUMWALL;
+        default:             return GEST_SCR_OTHER;
     }
+}
+
+static void gest_ctx_fill(gest_ctx_t *c, int x, int y){
     lv_obj_t *sc = ui_active_scroller();
-    if(!sc) return;
-    lv_anim_delete(sc, NULL);
-    rim_scroller=sc; rim_sx=x; rim_sy=y; rim_last_ang=rim_ang(x,y);
-    rim_accum=0; rim_last_ms=lv_tick_get(); rim_state=RIM_CAND;
-}
-static int rim_move(int x, int y){
-    if(rim_state==RIM_IDLE) return 0;
-    int rdx=x-180, rdy=y-180; float r=sqrtf((float)(rdx*rdx+rdy*rdy)); if(r<1) r=1;
-    if(rim_state==RIM_CAND){
-        int dx=x-rim_sx, dy=y-rim_sy;
-        float radial = (dx*rdx + dy*rdy)/r;
-        float tang   = fabsf((float)dx*rdy - (float)dy*rdx)/r;
-        if(tang < RIM_COMMIT_TANG || tang < fabsf(radial)) return 0;
-        if(r < RIM_REL_R_MIN){ rim_state=RIM_IDLE; rim_scroller=NULL; return 0; }
-        lv_indev_wait_release(g_touch);
-        if(rim_scroller && rim_scroller == library_scroller()) library_jump_cancel();
-        if(rim_scroller) lv_obj_scroll_to_y(rim_scroller, lv_obj_get_scroll_y(rim_scroller), LV_ANIM_OFF);
-        rim_state=RIM_OWN; rim_last_ang=rim_ang(x,y); rim_last_ms=lv_tick_get(); rim_accum=0;
-        return 1;
+    lv_obj_t *rs = (lv_obj_t *)gesture_scroller(&g_gest);
+    lv_obj_t *meas = rs ? rs : sc;
+    memset(c, 0, sizeof *c);
+    c->screen = gest_screen_of(screen_current());
+    c->x = x; c->y = y; c->now_ms = lv_tick_get();
+    c->keyboard_active = kbinput_active();
+    c->fsart_active = ui_np_fsart_active();
+    c->sleep_overlay = ui_np_overlay_active();
+    c->swipe_thresh = g_swipe_thresh;
+    c->scroller = sc;
+    c->scroller_is_library = sc && sc == library_scroller();
+    if(meas && lv_obj_is_valid(meas)){
+        c->scroll_top = lv_obj_get_scroll_top(meas);
+        c->scroll_bottom = lv_obj_get_scroll_bottom(meas);
     }
-    if(rim_cover){
-        if(screen_current()!=SCR_ALBUMWALL) return 1;
-        if(r < RIM_REL_R_MIN) return 1;
-        float ang=rim_ang(x,y); float dAng=rim_wrap(ang-rim_last_ang); rim_last_ang=ang; rim_last_ms=lv_tick_get();
-        if(dAng > 1.2f || dAng < -1.2f) return 1;
-        albumwall_scroll_rel(dAng * RIM_ALB_PER_RAD);
-        return 1;
-    }
-    if(rim_scroller != ui_active_scroller()) return 1;
-    if(r < RIM_REL_R_MIN) return 1;
-    float ang=rim_ang(x,y); float dAng=rim_wrap(ang-rim_last_ang); rim_last_ang=ang;
-    uint32_t now=lv_tick_get(); uint32_t dt=now-rim_last_ms; rim_last_ms=now;
-    if(dAng > 1.2f || dAng < -1.2f) return 1;
-    float omega = dt>0 ? fabsf(dAng)/((float)dt/1000.0f) : 0.0f;
-    float gain  = 1.0f + omega/4.0f; if(gain>6.0f) gain=6.0f;
-    rim_accum += dAng * RIM_PX_PER_RAD * gain;
-    int step=(int)rim_accum; rim_accum -= (float)step;
-    if(step){
-        int dy  = -step;
-        int top = lv_obj_get_scroll_top(rim_scroller);
-        int bot = lv_obj_get_scroll_bottom(rim_scroller);
-        int roomUp = top>0?top:0, roomDn = bot>0?bot:0;
-        int inb = dy;
-        if(dy>0 && inb >  roomUp) inb =  roomUp;
-        if(dy<0 && inb < -roomDn) inb = -roomDn;
-        if(inb) lv_obj_scroll_by(rim_scroller, 0, inb, LV_ANIM_OFF);
-        int excess = dy - inb;
-        if(excess){
-            int over = excess>0 ? (top<0?-top:0) : (bot<0?-bot:0);
-            int remain = RIM_MAX_OVER - over;
-            if(remain > 0){
-                float damp = 1.0f - (float)over/(float)RIM_MAX_OVER;
-                int add = (int)((float)excess * 0.40f * damp);
-                if(add==0) add = excess>0?1:-1;
-                if(add >  remain) add =  remain;
-                if(add < -remain) add = -remain;
-                lv_obj_scroll_by(rim_scroller, 0, add, LV_ANIM_OFF);
-            }
-        }
-    }
-    if(rim_scroller == library_scroller()) library_scroll_letter_tick();
-    return 1;
-}
-static void rim_spring_back(lv_obj_t *sc){
-    if(!sc || !lv_obj_is_valid(sc)) return;
-    int top = lv_obj_get_scroll_top(sc);
-    int bot = lv_obj_get_scroll_bottom(sc);
-    int dy = 0;
-    if(top < 0)      dy = top;
-    else if(bot < 0) dy = -bot;
-    if(dy) lv_obj_scroll_by(sc, 0, dy, LV_ANIM_ON);
-}
-static int rim_release(void){
-    int owned=(rim_state==RIM_OWN);
-    if(owned && rim_cover)          albumwall_settle();
-    else if(owned && rim_scroller)  rim_spring_back(rim_scroller);
-    rim_state=RIM_IDLE; rim_scroller=NULL; rim_cover=0; return owned;
 }
 
 static int uac_bound(void){
@@ -1514,11 +1439,7 @@ int main(int argc, char **argv){
 
     player_view_t st; player_evidence_t ev;
     lv_indev_state_t prev_ts = LV_INDEV_STATE_RELEASED;
-    int sx=0, sy=0, lastx=0, lasty=0; uint32_t sms=0; int s_press_scr=SCR_HOME;
-    int cover_tap=0;
-    int fsart_touch=0;
-    int sleep_touch=0;
-    int woke = 0;
+    int lastx=0, lasty=0; uint32_t sms=0;
     idlegov_boot(&g_idle, boot_br, startup_deferred, ui_backlight_written(), lv_tick_get());
     if(startup_deferred){ ui_backlight(0); g_screen_off = 1; }
     unsigned last_vol_seq = 0;
@@ -1644,92 +1565,78 @@ int main(int argc, char **argv){
             if(kbinput_active()){
             } else if(ts==LV_INDEV_STATE_PRESSED && prev_ts==LV_INDEV_STATE_RELEASED){
                 g_idle.last_activity = lv_tick_get();
-                if(screen_current()==SCR_SAVER){
+                gest_ctx_t gc; gest_result_t gr;
+                gest_ctx_fill(&gc, p.x, p.y);
+                if(!gc.fsart_active && !gc.sleep_overlay && gc.screen==GEST_SCR_NOWPLAYING)
+                    gc.cover_hit = ui_np_cover_hit(p.x, p.y);
+                gesture_press(&g_gest, &gc, &gr);
+                if(gr.action==GEST_SAVER_WAKE){
                     if(g_idle.bl_state && !g_idle.pk.player_off){ wake_backlight(ui_effective_brightness()); g_idle.bl_state = 0; g_screen_off = 0; }
                     screen_back();
-                    woke = 1;
                 } else {
-                    sx=p.x; sy=p.y; lastx=p.x; lasty=p.y; sms=lv_tick_get();
+                    lastx=p.x; lasty=p.y; sms=lv_tick_get();
                     g_press_sx = g_press_lx = p.x; g_press_sy = g_press_ly = p.y;
-                    s_press_scr=screen_current();
-                    cover_tap = 0;
-                    fsart_touch = ui_np_fsart_active();
-                    sleep_touch = ui_np_overlay_active();
-                    if(fsart_touch || sleep_touch){
-                    } else if(screen_current()==SCR_NOWPLAYING){
-                        if(ui_np_cover_hit(sx, sy)) cover_tap = 1;
-                        else ui_np_seek_press(sx, sy);
-                    }
-                    else {
-                        rim_press(sx, sy);
-                        if(rim_state==RIM_IDLE && screen_current()==SCR_ALBUMWALL && sx >= BACK_START_MAX_X)
-                            albumwall_drag_begin(sx);
-                    }
-                    fprintf(stderr,"TAP x=%d y=%d\n",sx,sy); fflush(stderr);
+                    if(gr.action==GEST_NP_SEEK_PRESS) ui_np_seek_press(p.x, p.y);
+                    else if(gr.action==GEST_ALBUM_DRAG_BEGIN) albumwall_drag_begin(p.x);
+                    else if(gr.stop_anim && gr.target) lv_anim_delete((lv_obj_t *)gr.target, NULL);
+                    fprintf(stderr,"TAP x=%d y=%d\n",p.x,p.y); fflush(stderr);
                     if(g_dbg && g_dbgdot){
-                        lv_obj_set_pos(g_dbgdot, sx-13, sy-13);
+                        lv_obj_set_pos(g_dbgdot, p.x-13, p.y-13);
                         lv_obj_clear_flag(g_dbgdot, LV_OBJ_FLAG_HIDDEN);
                     }
                 }
             } else if(ts==LV_INDEV_STATE_PRESSED){
                 g_idle.last_activity = lv_tick_get();
                 lastx=p.x; lasty=p.y; g_press_lx=p.x; g_press_ly=p.y;
-                if(screen_current()==SCR_NOWPLAYING && !ui_np_fsart_active() && !sleep_touch) ui_np_seek_move(p.x, p.y);
-                else if(rim_move(p.x, p.y)){ }
-                else if(screen_current()==SCR_ALBUMWALL && rim_state==RIM_IDLE) albumwall_drag(p.x);
+                gest_ctx_t gc; gest_result_t gr;
+                gest_ctx_fill(&gc, p.x, p.y);
+                gesture_move(&g_gest, &gc, &gr);
+                if(gr.consumed){
+                    if(gr.action==GEST_NP_SEEK_MOVE){
+                        ui_np_seek_move(p.x, p.y);
+                    } else {
+                        if(gr.wait_release) lv_indev_wait_release(g_touch);
+                        if(gr.cancel_jump) library_jump_cancel();
+                        if(gr.scroll_to_current && gr.target){
+                            lv_obj_t *sc = (lv_obj_t *)gr.target;
+                            lv_obj_scroll_to_y(sc, lv_obj_get_scroll_y(sc), LV_ANIM_OFF);
+                        }
+                        if(gr.scroll_by) lv_obj_scroll_by((lv_obj_t *)gr.target, 0, gr.scroll_by, LV_ANIM_OFF);
+                        if(gr.overscroll) lv_obj_scroll_by((lv_obj_t *)gr.target, 0, gr.overscroll, LV_ANIM_OFF);
+                        if(gr.library_letter_tick) library_scroll_letter_tick();
+                        if(gr.action==GEST_RIM_ALBUM_SCROLL) albumwall_scroll_rel(gr.album_rel);
+                    }
+                } else if(screen_current()==SCR_ALBUMWALL) albumwall_drag(p.x);
             } else if(ts==LV_INDEV_STATE_RELEASED && prev_ts==LV_INDEV_STATE_PRESSED){
                 if(p.x >= 0 && p.x < 360 && p.y >= 0 && p.y < 360){ lastx = p.x; lasty = p.y; g_press_lx = p.x; g_press_ly = p.y; }
-                if(woke){
-                    woke = 0;
-                } else if(rim_release()){
-                } else {
-                    int dx=lastx-sx, dy=lasty-sy;
-                    int adx=dx<0?-dx:dx, ady=dy<0?-dy:dy;
-                    uint32_t dt=lv_tick_elaps(sms);
-                    int cur=screen_current();
-                    int cover_tap_gesture = cover_tap && adx < 20 && ady < 20;
-                    int lvgl_owned = fsart_touch || cover_tap_gesture || sleep_touch;
-                    int seek_consumed = 0;
-                    if(!lvgl_owned && cur==SCR_NOWPLAYING && !ui_np_fsart_active()){
-                        ui_np_seek_move(lastx, lasty);
-                        seek_consumed = ui_np_seek_release(lastx, lasty);
-                    }
-                    int vert = ady > adx*2, horiz = adx > ady*2;
-                    if(lvgl_owned || ui_np_fsart_active()){
-                        if(fsart_touch && (adx >= 20 || ady >= 20)) ui_np_fsart_close();
-                    } else if(!seek_consumed){
-                    if(cur==SCR_QUICK && vert && dy<0 && ady>=g_swipe_thresh && dt<700){
-                        screen_back();
-                    } else if(cur!=SCR_QUICK && cur!=SCR_SAVER && sy<40 &&
-                              vert && dy>0 && dy>=g_swipe_thresh && dt<700){
-                        screen_show(SCR_QUICK);
-                        quicksettings_refresh(playing);
-                    } else if(cur==SCR_NOWPLAYING){
-                        if(adx >= NP_NAV_DIST && adx > ady*NP_NAV_STRAIGHT && dt<900){
-                            if(dx < 0) screen_show(SCR_NPHUB);
-                            else       screen_back();
-                        }
-                    } else if(cur==SCR_HOME && horiz && dx<0 && adx>=g_swipe_thresh && dt<700){
-                        apps_reload();
-                        screen_show(SCR_APPS);
-                    } else if(cur==SCR_ALBUMWALL && s_press_scr==SCR_ALBUMWALL){
-                        if(sx < BACK_START_MAX_X && horiz && dx>0 && adx>=g_swipe_thresh && dt<700){
-                            albumwall_drag_cancel();
-                            screen_back();
-                        } else if(adx<18 && ady<18 && sx>=100 && sx<=260 && sy>=76 && sy<=214 && dt<900){
-                            albumwall_drag_cancel();
-                            if(dt >= 500) albumwall_play();
-                            else          albumwall_open();
-                        } else {
-                            albumwall_drag(lastx);
-                            albumwall_drag_end();
-                        }
-                    } else if(horiz && dx>0 && adx>=g_swipe_thresh && dt<700 &&
-                              sx < BACK_START_MAX_X){
-                        fprintf(stderr,"BACK swipe sx=%d dx=%d dy=%d dt=%u\n",sx,dx,dy,dt); fflush(stderr);
-                        if(!(cur==SCR_LIBRARY && library_back())) screen_back();
-                    }
-                    }
+                gest_ctx_t gc; gest_result_t gr;
+                gest_ctx_fill(&gc, lastx, lasty);
+                int seek_consumed = 0;
+                if(gesture_release_seek(&g_gest, &gc)){
+                    ui_np_seek_move(lastx, lasty);
+                    seek_consumed = ui_np_seek_release(lastx, lasty);
+                }
+                gesture_release(&g_gest, &gc, seek_consumed, &gr);
+                switch(gr.action){
+                    case GEST_RIM_SETTLE: albumwall_settle(); break;
+                    case GEST_RIM_SPRING:
+                        if(gr.spring_dy && gr.target && lv_obj_is_valid((lv_obj_t *)gr.target))
+                            lv_obj_scroll_by((lv_obj_t *)gr.target, 0, gr.spring_dy, LV_ANIM_ON);
+                        break;
+                    case GEST_FSART_CLOSE: ui_np_fsart_close(); break;
+                    case GEST_QUICK_CLOSE: screen_back(); break;
+                    case GEST_QUICK_OPEN: screen_show(SCR_QUICK); quicksettings_refresh(playing); break;
+                    case GEST_NP_HUB: screen_show(SCR_NPHUB); break;
+                    case GEST_BACK:
+                        fprintf(stderr,"BACK swipe sx=%d dx=%d dy=%d dt=%u\n",g_press_sx,lastx-g_press_sx,lasty-g_press_sy,lv_tick_elaps(sms)); fflush(stderr);
+                        if(!(screen_current()==SCR_LIBRARY && library_back())) screen_back();
+                        break;
+                    case GEST_ALBUM_BACK: albumwall_drag_cancel(); screen_back(); break;
+                    case GEST_ALBUM_OPEN: albumwall_drag_cancel(); albumwall_open(); break;
+                    case GEST_ALBUM_PLAY: albumwall_drag_cancel(); albumwall_play(); break;
+                    case GEST_ALBUM_DRAG: albumwall_drag(lastx); albumwall_drag_end(); break;
+                    case GEST_APPS_OPEN: apps_reload(); screen_show(SCR_APPS); break;
+                    default: break;
                 }
             }
             prev_ts = ts;
