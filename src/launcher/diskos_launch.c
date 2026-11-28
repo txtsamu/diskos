@@ -125,7 +125,10 @@ static void logmsg(const char *what, const char *path) {
     if (fd < 0) return;
     if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
         n = snprintf(line, sizeof line, "launch: %s %s\n", what, path ? path : "");
-        if (n > 0 && write(fd, line, (size_t)n) < 0) { }
+        if (n > 0) {
+            size_t len = (size_t)n < sizeof line ? (size_t)n : sizeof line - 1;
+            if (write(fd, line, len) < 0) { }
+        }
     }
     close(fd);
 }

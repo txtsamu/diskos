@@ -10,6 +10,7 @@
 #include <sys/ioctl.h>
 #include <linux/fb.h>
 struct iev { long sec,usec; uint16_t type,code; int32_t value; };
+static long mono_s(void){ struct timespec ts; clock_gettime(CLOCK_MONOTONIC,&ts); return ts.tv_sec; }
 int main(void){
     int fb=open("/dev/fb0",O_RDWR);
     if(fb<0) return 1;
@@ -22,8 +23,8 @@ int main(void){
     for(int dy=-28;dy<=28;dy++) for(int dx=-28;dx<=28;dx++){ if(dx*dx+dy*dy<=28*28){ int x=180+dx,y=180+dy; if(x>=0&&x<360&&y>=0&&y<360) ((uint32_t*)(base+(size_t)y*f.line_length))[x]=0x00FFFFFF; } }
     int ev=open("/dev/input/event1",O_RDONLY|O_NONBLOCK);
     printf("DISCOVER fb=%d ev=%d : tap the WHITE CENTER DOT several times (12s)\n",fb,ev); fflush(stdout);
-    struct pollfd p={ev,POLLIN,0}; struct iev e; time_t t0=time(0); int n=0;
-    while(time(0)-t0<12){
+    struct pollfd p={ev,POLLIN,0}; struct iev e; long t0=mono_s(); int n=0;
+    while(mono_s()-t0<12){
         if(poll(&p,1,200)<=0) continue;
         while(read(ev,&e,sizeof e)==sizeof e){
             if(e.type==0) continue;

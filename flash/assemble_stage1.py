@@ -11,7 +11,8 @@ Usage: assemble_stage1.py <u-boot-spl.bin> <ginfo_w63ah6nkb.bin> <out disc_spl_l
 import struct, sys, hashlib
 
 def main(spl_path, ginfo_path, out_path):
-    g = open(ginfo_path, 'rb').read()
+    with open(ginfo_path, 'rb') as fh:
+        g = fh.read()
     bdif = g[0x000:0x0c0]
     if struct.unpack_from('<I', bdif, 0)[0] != 0x42444946:
         raise SystemExit("BDIF magic missing in ginfo")
@@ -22,11 +23,13 @@ def main(spl_path, ginfo_path, out_path):
     ginfo = bdif + struct.pack('<II', ddr_magic, len(ddr_payload)) + ddr_payload + struct.pack('<I', 0)
     if len(ginfo) > 0x7c0:
         raise SystemExit("param block collides with the 0x7c0 diagnostic scratch")
-    spl = open(spl_path, 'rb').read()
+    with open(spl_path, 'rb') as fh:
+        spl = fh.read()
     buf = bytearray(ginfo) + b'\x00' * (0x800 - len(ginfo)) + spl
     if len(buf) > 0x3000:
         raise SystemExit("stage-1 exceeds the ~0x3000 TCSM window: %d bytes" % len(buf))
-    open(out_path, 'wb').write(buf)
+    with open(out_path, 'wb') as fh:
+        fh.write(buf)
     print("wrote %s: %d bytes (0x%X), TCSM headroom %d, sha256=%s"
           % (out_path, len(buf), len(buf), 0x3000 - len(buf), hashlib.sha256(buf).hexdigest()))
 

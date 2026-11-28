@@ -212,7 +212,8 @@ def extract_stock_rootfs(fw_zip, out_squashfs, workdir, rep=None):
     ota_dir = os.path.dirname(man_enc)
     rep.log(f"OTA dir: {os.path.relpath(ota_dir, ex)}")
 
-    manifest = _openssl_aes_decrypt(open(man_enc, "rb").read(), _OTA_KEY).decode("utf-8", "ignore")
+    with open(man_enc, "rb") as f:
+        manifest = _openssl_aes_decrypt(f.read(), _OTA_KEY).decode("utf-8", "ignore")
     img_name, img_size = _parse_rootfs_manifest(manifest)
     if not img_name:
         raise BuildError("no rootfs image in the OTA manifest.", code="E210")
@@ -245,7 +246,8 @@ def extract_stock_rootfs(fw_zip, out_squashfs, workdir, rep=None):
     rep.status("Decrypting + assembling rootfs")
     with open(tmpout, "wb") as out:
         for i, (_idx, f) in enumerate(chunks):
-            out.write(_openssl_aes_decrypt(open(f, "rb").read(), _OTA_KEY))
+            with open(f, "rb") as src:
+                out.write(_openssl_aes_decrypt(src.read(), _OTA_KEY))
             rep.progress(i + 1, len(chunks))
 
     got = os.path.getsize(tmpout)

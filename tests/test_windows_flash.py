@@ -185,6 +185,15 @@ class WindowsFlashTests(unittest.TestCase):
             self.assertTrue(Path(state.generation_paths(pending)[0]).is_file())
             self.assertTrue(Path(state.generation_paths(old)[0]).is_file())
 
+    def test_bad_magic_backup_leaves_no_generation_behind(self):
+        self.stack.enter_context(mock.patch.dict(os.environ, DISKOS_INSTALLER_HOME=str(self.root / 'state')))
+        bad = self.root / 'bad.bin'
+        bad.write_bytes(b'nope')
+        with self.assertRaises(ValueError):
+            state.stage_stock_generation(str(bad), {'main_os_ver': '257'})
+        self.assertEqual(state._gen_names(), [])
+        self.assertEqual(os.listdir(state._stock_root()), [])
+
     def test_job_assignment_and_parent_eof(self):
         api = API(assign=False)
         popen = mock.Mock(side_effect=lambda *a, **kw: Process(api.events))

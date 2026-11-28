@@ -16,7 +16,8 @@ BYTES="$(wc -c < "$RAW" | tr -d ' ')"
 python3 - "$RAW" "$OUT" <<'PY'
 import sys
 from PIL import Image
-raw = open(sys.argv[1], "rb").read()[:518400]
+with open(sys.argv[1], "rb") as fh:
+    raw = fh.read()[:518400]
 img = Image.frombuffer("RGBA", (360, 360), raw, "raw", "BGRA").convert("RGB").rotate(180)
 img.save(sys.argv[2])
 print(sys.argv[2])
