@@ -7,6 +7,8 @@ files. Put explanations in [`comments.md`](comments.md) under the file's heading
 shebangs and tool directives (`noqa`, `NOLINT`, `/* fall through */`, `shellcheck disable`). Never anchor a test on comment text.
 Full rule: `agents/AGENTS.md`, section *No comments in source*.
 
+**Auto-commit and push to `dev`.** After verifying changes, automatically commit and push to `origin/dev` to keep a clean testing checkpoint (see `agents/AGENTS.md`, section *Working habits*).
+
 ## Agent skills
 
 ### Issue tracker

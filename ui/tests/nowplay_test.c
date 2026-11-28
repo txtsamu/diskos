@@ -7,7 +7,8 @@
 
 static int c_view, c_home, c_progress, c_state, c_art, c_track, c_quick, c_info, c_menu;
 
-static void f_view(const player_view_t *v, const player_evidence_t *e, int playing){ (void)v; (void)e; (void)playing; c_view++; }
+static int f_view_apply;
+static void f_view(const player_view_t *v, const player_evidence_t *e, int playing){ (void)v; (void)e; (void)playing; c_view++; if(f_view_apply) nowplay_art_applied(); }
 static void f_home(const player_view_t *v, int playing){ (void)v; (void)playing; c_home++; }
 static void f_progress(const player_view_t *v, int playing){ (void)v; (void)playing; c_progress++; }
 static void f_state(int playing){ (void)playing; c_state++; }
@@ -120,6 +121,18 @@ static void invisible_art_apply_defers_to_next_publish(void){
     expect(1,1,1,1,1,1,1,1,1);
 }
 
+static void sync_art_apply_inside_view_does_not_loop(void){
+    track("/a.flac", "A", "X"); prime();
+    f_view_apply = 1;
+    v.seq++;
+    publish(1);
+    expect(1,1,1,1,1,1,1,1,1);
+    zero();
+    publish(1);
+    expect(0,0,0,0,0,0,0,0,0);
+    f_view_apply = 0;
+}
+
 int main(void){
     first_publish_calls_every_sink();
     same_view_is_ignored();
@@ -132,6 +145,7 @@ int main(void){
     force_republishes_the_same_view();
     applied_art_republishes_once();
     invisible_art_apply_defers_to_next_publish();
+    sync_art_apply_inside_view_does_not_loop();
     puts("nowplay_test: ok");
     return 0;
 }

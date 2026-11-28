@@ -86,6 +86,7 @@ Makefiles, tests or web files. Say what the code does with names, small function
 - **Fail closed, log loudly.** Every error path in the installer has a code (`E1xx` preflight,
   `E2xx` build, `E3xx` flash, `F1xx` writer failures, `F2xx` base-gate refusals).
   If you add a failure mode, give it a code and document it in [docs/INSTALL.md](../docs/INSTALL.md#error-codes).
+- **Auto-commit and push to `dev` on completion.** Once a task's edits are verified (theme check, host tests, and device build as applicable), automatically commit the changes and push to `origin/dev` so there is always a clean checkpoint for testing. Do not leave untracked scratch directories (like `claude-research/`) staged unless requested.
 - **Cite file:line** when you summarize what changed, so a human can verify it.
 - **Flash requests carry a finish time.** When the user asks to flash, state the estimated local
   wall-clock completion before starting the run: the current time plus the installer's build and

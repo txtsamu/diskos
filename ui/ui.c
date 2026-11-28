@@ -891,13 +891,14 @@ static void np_sharp_demand(void)
 
 static void clear_art_state(void)
 {
+    int had = cover_valid || thumb_valid || backdrop_valid || coverdsc_valid || g_np_small_valid || g_np_cover_loading;
     cover_valid = thumb_valid = backdrop_valid = 0;
     coverdsc_valid = 0;
     if(backdrop) lv_obj_add_flag(backdrop, LV_OBJ_FLAG_HIDDEN);
     if(cover_note) lv_label_set_text(cover_note, LV_SYMBOL_AUDIO);
     g_np_small_valid = g_np_cover_loading = 0;
     ui_np_cover_changed();
-    nowplay_art_applied();
+    if(had) nowplay_art_applied();
 }
 
 static void apply_art(const coverart_job_t *job)
@@ -1139,9 +1140,10 @@ void ui_art_poll(lv_timer_t *t)
     if(coverart_pending()){
         player_view_t st; player_evidence_t ev; ipc_get_now(&st, &ev); update_cover_for_path(&st, &ev);
     }
-    if(coverart_online_ready_now(cfg_get_int("online_art", 0))) ui_art_retry();
+    int online = cfg_get_int("online_art", 0);
+    if(coverart_online_ready_now(online)) ui_art_retry();
     coverart_job_t res;
-    coverart_event_t ev = coverart_take(&res);
+    coverart_event_t ev = coverart_take(online, &res);
     if(ev == COVERART_CLEAR) clear_art_state();
     else if(ev == COVERART_SHOW) apply_art(&res);
 }

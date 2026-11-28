@@ -330,10 +330,10 @@ int coverart_online_ready_now(int online_art)
     return coverart_online_ready(g_want.want.path, online_art);
 }
 
-coverart_event_t coverart_take(coverart_job_t *shown)
+coverart_event_t coverart_take(int online_art, coverart_job_t *shown)
 {
     coverart_job_t res;
-    coverart_event_t ev = coverart_poll(g_want.key, g_want.want.online_art, &res);
+    coverart_event_t ev = coverart_poll(g_want.key, online_art, &res);
     if(ev == COVERART_SHOW){
         g_want.applied = 1;
         g_want.shown = res.idx;

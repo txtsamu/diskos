@@ -1,4 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include "command_spawn.h"
 #include <spawn.h>
 #include <signal.h>
@@ -35,7 +38,12 @@ static int spawn_at(pid_t *pid, char *const argv[], int out_fd, int err_fd, int 
     rc = posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
     if(!rc && out_fd >= 0) rc = posix_spawn_file_actions_adddup2(&fa, out_fd, 1);
     if(!rc && err_fd >= 0) rc = posix_spawn_file_actions_adddup2(&fa, err_fd, 2);
-    if(!rc && pass_fd >= 0) rc = posix_spawn_file_actions_adddup2(&fa, pass_fd, 3);
+    if(!rc && pass_fd >= 0){
+        if(pass_fd == 3){
+            rc = posix_spawn_file_actions_adddup2(&fa, 3, 255);
+            if(!rc) rc = posix_spawn_file_actions_adddup2(&fa, 255, 3);
+        } else rc = posix_spawn_file_actions_adddup2(&fa, pass_fd, 3);
+    }
     for(int fd = pass_fd >= 0 ? 4 : 3; fd < 256 && !rc; fd++) rc = posix_spawn_file_actions_addclose(&fa, fd);
     DIR *d = opendir("/proc/self/fd");
     if(d){
@@ -183,14 +191,16 @@ int command_run(char *const argv[], int timeout_ms){
             break;
         }
         sigprocmask(SIG_SETMASK, &prev, NULL);
-        if(w < 0 && errno != EINTR && errno != ECHILD){ result = -1; break; }
+        if(w < 0 && errno != EINTR){ result = -1; break; }
         struct timespec now;
         clock_gettime(CLOCK_MONOTONIC, &now);
         long ms = (now.tv_sec - t0.tv_sec) * 1000 + (now.tv_nsec - t0.tv_nsec) / 1000000;
         if(ms >= timeout_ms){
+            sigprocmask(SIG_BLOCK, &alrm, NULL);
             command_abort(pid);
             g_run_pid = 0;
             g_run_pgid = 0;
+            sigprocmask(SIG_SETMASK, &prev, NULL);
             result = -1;
             break;
         }
@@ -219,7 +229,7 @@ static int child_start(command_child_t *ch, char *const argv[], char *out, size_
     ch->truncated = 0;
     if(out && cap > 0){
         out[0] = 0;
-        if(pipe(fds) != 0) return -1;
+        if(pipe2(fds, O_CLOEXEC) != 0) return -1;
         fcntl(fds[0], F_SETFL, fcntl(fds[0], F_GETFL) | O_NONBLOCK);
     }
     pid_t pid;
@@ -264,22 +274,24 @@ static void child_drain(command_child_t *ch){
     child_close(ch);
 }
 
+static void child_probe_extra(command_child_t *ch){
+    char extra;
+    ssize_t x;
+    do { x = read(ch->fd, &extra, 1); } while(x < 0 && errno == EINTR);
+    if(x > 0) child_truncate(ch);
+    else if(x == 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) child_close(ch);
+}
+
 static void child_read_ready(command_child_t *ch){
     if(ch->fd < 0 || !ch->out) return;
-    if(ch->len + 1 >= ch->cap){ child_truncate(ch); return; }
+    if(ch->len + 1 >= ch->cap){ child_probe_extra(ch); return; }
     struct pollfd p = { ch->fd, POLLIN, 0 };
     if(poll(&p, 1, 0) <= 0) return;
     ssize_t r = read(ch->fd, ch->out + ch->len, ch->cap - 1 - ch->len);
     if(r > 0){
         ch->len += (size_t)r;
         ch->out[ch->len] = 0;
-        if(ch->len + 1 >= ch->cap){
-            char extra;
-            ssize_t x;
-            do { x = read(ch->fd, &extra, 1); } while(x < 0 && errno == EINTR);
-            if(x > 0) child_truncate(ch);
-            else child_close(ch);
-        }
+        if(ch->len + 1 >= ch->cap) child_probe_extra(ch);
         return;
     }
     if(r == 0) child_close(ch);

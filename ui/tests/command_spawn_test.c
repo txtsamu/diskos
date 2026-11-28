@@ -47,6 +47,17 @@ static void capture(void){
     command_capture_shell("printf 'abc'", small, sizeof small, &len, &truncated, 2000);
     CHECK(len == 3 && truncated == 0 && !strcmp(small, "abc"), "an exact fit is not truncated");
 
+    len = 0;
+    truncated = 0;
+    command_capture_shell("printf 'abc'; sleep 0.05; printf 'd'", small, sizeof small, &len, &truncated, 2000);
+    CHECK(len == 3 && truncated == 1 && !strcmp(small, "abc"), "delayed extra byte after exact fill is truncated");
+
+    char tiny[1];
+    len = 9;
+    truncated = 9;
+    rc = command_capture_shell("true", tiny, sizeof tiny, &len, &truncated, 2000);
+    CHECK(rc == 0 && len == 0 && truncated == 0 && tiny[0] == 0, "cap 1 with empty output is not truncated");
+
     char none[8];
     len = 0;
     truncated = 0;

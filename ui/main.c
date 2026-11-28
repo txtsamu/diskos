@@ -445,10 +445,7 @@ static int wifisup_env_radio_up(int absent){
 }
 static int wifisup_env_radio_down(void){
     char *argv[] = { "/bin/sh", "-c", "/usr/bin/wifi_down.sh >/dev/null 2>&1", NULL };
-    pid_t pid;
-    if(command_spawn(&pid, argv) != 0) return -1;
-    command_reap_add(pid);
-    return 0;
+    return command_run(argv, 2000);
 }
 static int wifisup_env_run(const char *cmd){
     char *argv[] = { "/bin/sh", "-c", (char *)cmd, NULL };
@@ -465,7 +462,7 @@ static int wifisup_env_ipv4(void){
     return ((struct sockaddr_in *)&req.ifr_addr)->sin_addr.s_addr != 0;
 }
 static pid_t wifisup_env_event_spawn(const char *path){
-    char *argv[] = { "/usr/sbin/wpa_cli", "wpa_cli", "-i", "wlan0", "-a", (char *)path, NULL };
+    char *argv[] = { "/usr/sbin/wpa_cli", "-i", "wlan0", "-a", (char *)path, NULL };
     pid_t pid;
     return command_spawn_lifetime(&pid, argv) == 0 ? pid : -1;
 }
@@ -947,10 +944,12 @@ static void boot_alarm_handler(int sig){
 }
 
 static lv_timer_t *g_t_art, *g_t_lyr, *g_t_wx, *g_t_status;
-static void polls_set_paused(int paused){
+static void polls_set_paused(int paused, int art_held){
     if(!g_t_art) return;
-    if(paused){ lv_timer_pause(g_t_art);  lv_timer_pause(g_t_lyr);  lv_timer_pause(g_t_wx);  }
-    else      { lv_timer_resume(g_t_art); lv_timer_resume(g_t_lyr); lv_timer_resume(g_t_wx); }
+    if(paused || art_held) lv_timer_pause(g_t_art);
+    else                   lv_timer_resume(g_t_art);
+    if(paused){ lv_timer_pause(g_t_lyr);  lv_timer_pause(g_t_wx);  }
+    else      { lv_timer_resume(g_t_lyr); lv_timer_resume(g_t_wx); }
 }
 
 #define RTC_SAVE_TIMEOUT_MS 3000
@@ -1378,8 +1377,10 @@ int main(int argc, char **argv){
             if(!art_held){ art_held = 1; lv_timer_pause(g_t_art); }
         } else if(art_held){
             art_held = 0;
-            lv_timer_resume(g_t_art);
-            ui_art_poll(NULL);
+            if(g_idle.bl_state != 2){
+                lv_timer_resume(g_t_art);
+                ui_art_poll(NULL);
+            }
         }
         if(ipc_take_reconnected()){
             admit_note_player_restart();
@@ -1625,7 +1626,7 @@ int main(int argc, char **argv){
 
         mclock_sync(g_idle.bl_state != 2);
         kit_cursor_sync(g_idle.bl_state != 2);
-        polls_set_paused(g_idle.bl_state == 2);
+        polls_set_paused(g_idle.bl_state == 2, art_held);
         if(g_idle.bl_state == 2) draw_set_dark(1);
         albumwall_poll_sync(g_idle.bl_state != 2);
         g_screen_off = (g_idle.bl_state == 2);

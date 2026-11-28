@@ -41,7 +41,7 @@ typedef enum {
 
 void coverart_art_key(const char *path, const char *album, int is_book, char *out, int cap);
 coverart_sync_t coverart_sync(const coverart_want_t *want);
-coverart_event_t coverart_take(coverart_job_t *shown);
+coverart_event_t coverart_take(int online_art, coverart_job_t *shown);
 int  coverart_pending(void);
 int  coverart_online_ready_now(int online_art);
 void coverart_invalidate(void);

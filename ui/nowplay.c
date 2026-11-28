@@ -21,6 +21,7 @@ void nowplay_publish(const struct nowplay_env *env, const player_view_t *view,
     g_seq = view->seq; g_playing = playing; g_primed = 1;
 
     env->view(view, ev, playing);
+    if(g_art_pending){ republish = 1; g_art_pending = 0; }
     env->home(view, playing);
     env->progress(view, playing);
     env->saver_state(playing);

@@ -159,9 +159,9 @@ void gesture_move(gesture_t *g, const gest_ctx_t *c, gest_result_t *r){
             g->rim_last_ang = ang;
             uint32_t dt = c->now_ms - g->rim_last_ms;
             g->rim_last_ms = c->now_ms;
-            r->library_letter_tick = c->scroller_is_library;
             r->target = g->rim_scroller;
             if(d_ang > RIM_ANG_LIMIT || d_ang < -RIM_ANG_LIMIT) return;
+            r->library_letter_tick = c->scroller_is_library;
             {
                 float omega = dt > 0 ? fabsf(d_ang) / ((float)dt / 1000.0f) : 0.0f;
                 float gain = 1.0f + omega / 4.0f;
