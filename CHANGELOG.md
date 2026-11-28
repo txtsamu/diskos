@@ -10,6 +10,14 @@ Changes in this fork since 1.2.1. Flashed and checked on a Snowsky Disc running 
 
 ### Added
 
+- **USB Audio confirmation & charger guard (`ui/modes.c`):** Tapping **USB Audio** in Working Mode checks
+  `vbus_external_input()` first; if a charger or computer is connected, a warning modal blocks the switch until unplugged.
+  Otherwise, a confirmation modal (*Cancel* / *Switch*) reminds you to make sure an external USB DAC is connected before
+  powering OTG 5 V.
+- **Working Mode switching spinner (`ui/modes.c`, `ui/main.c`):** Switching modes now displays a full-screen solid black
+  blocking overlay with a centered animated spinner and live per-mode status text (*Leaving ...*, *Enabling USB DAC...*,
+  *Powering USB DAC...*, *USB DAC connected*, etc.) instead of overlapping bottom toasts, absorbing taps until the
+  transition settles.
 - **USB Debug** row in the Working Mode picker (Quick Settings > source): puts the USB-C port into a diskOS-owned CDC-ACM
   gadget with a root serial shell (`/dev/ttyGS0` on the Disc, `/dev/ttyACM0` on the computer). It is an overlay on Local
   Playback: playback keeps going, no Player frame is sent, it is not saved and never restored at boot, and leaving it runs
@@ -42,7 +50,7 @@ Changes in this fork since 1.2.1. Flashed and checked on a Snowsky Disc running 
   downloads use one in-process libcurl + mbedTLS stack instead of spawning `wget` per request. The
   build fetches pinned libcurl 8.11.1 and mbedTLS 3.6.2 tarballs, checks their SHA-256, and links
   them statically; `mq_ui` grows by about 1 MB. OTA downloads now write in-process with the same size
-  cap, stall timeout and cancel. Not yet flashed.
+  cap, stall timeout and cancel. Flashed and verified on a V2.57 Disc (`1f68167`).
 - **Composition root split**: six modules came out of `ui/main.c`, each with its own host tests. `card` owns the card's
   physical facts and mutations (mount with the filesystem preference, the release-ladder unmount that asks the Player and
   retries for up to 4 s, the flush, and the boot-time cold mount with its export rollback); `cardclose` owns the drain,
@@ -82,6 +90,24 @@ Changes in this fork since 1.2.1. Flashed and checked on a Snowsky Disc running 
 
 ### Fixed
 
+- **USB Audio & multi-step mode switch polish (`ui/outroute.c`, `ui/srcswitch.c`, `ui/main.c`):**
+  - Faster USB Audio bringup: skips the 500 ms `OUT_QUIET_MS` wait when already paused, polls `/proc/asound/card1/usbid`
+    every 100 ms (was 250 ms), and reports `"USB DAC connected"` as soon as the card enumerates while keeping the 1 s settle
+    before resuming playback.
+  - Leaving USB Audio for Local Playback now stays paused (`OUTROUTE_MODE_STAY_PAUSED`), preventing `seek` + `PLAYPAUSE`
+    from racing `mq_player`'s ~1.15 s `0642 0` host teardown.
+  - Suppressed the spurious volume HUD popup during mode/output switches and for 2 s after `dacvol` returns volume control
+    to the Player.
+  - Reset `g_tx.started_at` on each leg of a multi-step transition (`leave_tick`, `dac_exit_tick`, `dbg_exit_tick`,
+    `pending_tick`) so `tx_tick()` no longer times out 200 ms into the second leg and falsely reports Local Playback while
+    USB DAC is still coming up.
+- **Wi-Fi connect & boot lease speed (`ui/wifi.c`, `1f68167`).** Accept an already-valid initial boot/restart
+  DHCP lease (`g_lease.epoch == 0 && o->ip == 1 && o->idle`) instead of force-dropping it with `SIGUSR2` and
+  re-acquiring from scratch; wake an idle/sleeping `udhcpc` immediately with `SIGUSR1` on first association
+  with no IP; include `LEASE_NONE` in the 100 ms fast-poll path (with backoff to 4 s when idle); and reduce
+  `conn_poll_cb` from 1000 ms to 250 ms. Network switches (`epoch >= 1`) still release and re-acquire DHCP.
+- **SQLite WAL mode (`ui/musicdb.c`, `ui/scanner.c`, `ui/power.c`, `ui/settings.c`).** Enable
+  `PRAGMA journal_mode=WAL` on `song.db` with `PRAGMA wal_checkpoint(PASSIVE)` on power-off and UI restart.
 - **Audit sweep across the 25 reliability categories in `claude-research/2026-11-28-codebase-audit.md`.** Fixed a
   crash on Opus files with unreadable tags (`tags == NULL` reaching `tags + 8` with a `len - 8` underflow), stdio in a
   `SIGALRM` handler and stdio after `fork` without `exec`, the launcher's pinned-PID data race, unsynchronized reads of
@@ -92,7 +118,7 @@ Changes in this fork since 1.2.1. Flashed and checked on a Snowsky Disc running 
   open; playlist and subtrack lookups are batched. HTTP fetches bound retries and wall-clock time, `read_file` opens
   then `fstat`s, retry loops back off, DST drift is corrected from the saved offset, and widget timers use
   `CLOCK_MONOTONIC`. The installer closes its writer, image and state handles on every path and reaps the
-  sleep-inhibitor child. Host suites, ASan/UBSan tests and the mipsel musl build pass; not yet flashed on a Disc.
+  sleep-inhibitor child. Host suites, ASan/UBSan tests, mipsel musl build and mask-ROM flash verified on V2.57 (`1f68167`).
 - **The microSD card is unmounted before power-off and before Restart.** Neither path called `umount`, so the kernel
   never cleared the FAT clean bit and the next boot could report `Volume was not properly unmounted`. The stock player
   keeps the last track open, so a plain unmount returns `EBUSY`; diskOS now asks the player to release the card through

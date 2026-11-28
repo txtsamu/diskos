@@ -177,13 +177,12 @@ static void usb_audio_to_usb_dac_via_local(void){
     assert(g_n == 0 && outroute_busy() && modes_source_switch_busy() && srcswitch_via_local_pending());
     assert(toasted("Leaving USB Audio..."));
     assert(ui_set_source_mode(2) < 0);
-    run(400); assert(g_n == 0);
-    run(600);
+    run(200);
     const char *internal[] = { R6, G0, W8 };
     expect_frames("route to internal", internal, 3);
     assert(outroute_route() == OUT_INTERNAL && !outroute_busy());
     assert(modes_source_switch_busy() && session_source_mode() == 0);
-    run(1900); assert(g_n == 3 && session_source_mode() == 0);
+    run(2700); assert(g_n == 3 && session_source_mode() == 0);
     run(500);
     const char *all[] = { R6, G0, W8, R6, G2, W1 };
     expect_frames("then USB DAC", all, 6);
@@ -338,10 +337,10 @@ static void working_mode_local_from_usb_audio_takes_the_ordered_exit(void){
     long t0 = real_ms();
     run(500);
     long took = real_ms() - t0;
-    const char *want[] = { PAUSE, R6, G0, W8, PAUSE };
-    expect_frames("Local from USB Audio", want, 5);
+    const char *want[] = { PAUSE, R6, G0, W8 };
+    expect_frames("Local from USB Audio", want, 4);
     assert(took >= 60 && took < 400);
-    assert(g_playing && outroute_route() == OUT_INTERNAL && session_source_mode() == 0 && !outroute_busy());
+    assert(!g_playing && outroute_route() == OUT_INTERNAL && session_source_mode() == 0 && !outroute_busy());
     assert(cfg_get_int("usb_audio_on", -1) == 0);
 }
 static void working_mode_local_from_usb_audio_waits_for_quiet(void){

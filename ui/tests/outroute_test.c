@@ -608,10 +608,10 @@ static void charge_limit_reapplied_once_after_leaving_usb_audio(void){
     enter_usb_audio_connected();
     run(5000); assert(g_reapplied == 0);
     assert(outroute_pick(OUT_INTERNAL, OUTROUTE_SETTING) == 0);
-    run(700);
+    run(200);
     assert(outroute_route() == OUT_INTERNAL && g_reapplied == 0);
-    run(1700); assert(g_reapplied == 0);
-    run(300); assert(g_reapplied == 1);
+    run(1800); assert(g_reapplied == 0);
+    run(200); assert(g_reapplied == 1);
     run(10000); assert(g_reapplied == 1);
 }
 static void charge_limit_reapplied_after_the_no_dac_fallback(void){

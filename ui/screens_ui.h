@@ -41,6 +41,7 @@ void colorpick_create(lv_obj_t *root);
 void colorpick_open(void);
 void modes_create(lv_obj_t *root);
 void modes_open(void);
+int  modes_busy_note(const char *msg);
 void npmenu_set(const player_view_t *st, int playing, const void *thumb_src);
 void npmenu_close_transients(void);
 void plpick_create(lv_obj_t *root);

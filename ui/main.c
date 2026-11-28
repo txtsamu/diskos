@@ -342,10 +342,11 @@ static void usbdbg_env_abort(int pid){
     kill(-(pid_t)pid, SIGKILL); kill((pid_t)pid, SIGKILL);
     for(int k = 0; k < 20; k++){ if(waitpid((pid_t)pid, NULL, WNOHANG) != 0) break; usleep(10000); }
 }
+static void env_switch_toast(const char *msg){ if(modes_busy_note(msg)) return; ui_toast(msg); }
 static const struct usbdbg_env g_usbdbg_env = {
     .now = lv_tick_get, .spawn = usbdbg_env_spawn, .reap = usbdbg_env_reap, .abort = usbdbg_env_abort,
     .bound = usbdbg_env_bound, .present = usbdbg_env_present, .stock_gadget = usbdbg_env_stock_gadget,
-    .host_connected = usbdbg_env_host_connected, .toast = ui_toast,
+    .host_connected = usbdbg_env_host_connected, .toast = env_switch_toast,
 };
 static int env_usb_debug_active(void){ return usbdbg_active(); }
 static int env_playing(void){ return playreq_playing(); }
@@ -354,13 +355,19 @@ static void env_art_cancel(void){ art_cancel(); }
 static void env_card_returned(void){ albumwall_prewarm_seed(); }
 void settings_restart_now(void);
 static void env_restart(void){ settings_restart_now(); }
-static void env_set_volume(int v){ ui_set_volume(v); }
+static uint32_t g_vol_quiet_until;
+static void vol_hud_quiet(uint32_t ms){
+    uint32_t until = lv_tick_get() + ms;
+    if(!until) until = 1;
+    if(!g_vol_quiet_until || (int32_t)(until - g_vol_quiet_until) > 0) g_vol_quiet_until = until;
+}
+static void env_set_volume(int v){ vol_hud_quiet(2000); ui_set_volume(v); }
 static void env_reapply_audio(void);
 static const struct srcswitch_env g_srcswitch_env = {
     .now = lv_tick_get, .host_attached = usb_host_attached,
     .dac_gadget_present = env_dac_gadget_present,
     .playing = env_playing,
-    .toast = ui_toast, .set_volume = env_set_volume,
+    .toast = env_switch_toast, .set_volume = env_set_volume,
     .seek_to = ui_seek_to,
     .external_power = vbus_external_input,
     .detected_mode = ui_detect_source_mode,
@@ -371,7 +378,7 @@ static const struct sd_env g_sd_env = {
     .host_confirmed = card_host_confirmed, .player_guarded = card_player_guarded,
     .playing = env_playing, .scan_active = scanner_active, .scan_if_library_empty = env_scan_if_library_empty,
     .art_cancel = env_art_cancel, .card_returned = env_card_returned, .restart = env_restart,
-    .toast = ui_toast, .send_source = srcswitch_send_source,
+    .toast = env_switch_toast, .send_source = srcswitch_send_source,
 };
 static pid_t env_restart_spawn(const char *cmd){
     pid_t p = 0;
@@ -462,7 +469,7 @@ static void env_charge_limit_reapply(void){
 static const char *env_switch_blocked(void){ return admit_check(ADMIT_OUTPUT_SWITCH); }
 static const struct outroute_env g_outroute_env = {
     .now = lv_tick_get, .playing = env_playing, .switch_blocked = env_switch_blocked,
-    .toast = ui_toast, .seek_to = ui_seek_to,
+    .toast = env_switch_toast, .seek_to = ui_seek_to,
     .charge_limit_reapply = env_charge_limit_reapply,
     .release_volume = dacvol_release_now,
     .usb_debug_active = env_usb_debug_active,
@@ -1554,10 +1561,17 @@ int main(int argc, char **argv){
         ipc_get_now(&st, &ev);
         wifi_supervise();
         dacvol_tick();
+        static int prev_dacvol_owned = 0;
+        int dacvol_owned = dacvol_owns_volume();
+        if((prev_dacvol_owned && !dacvol_owned) || admit_check(ADMIT_OUTPUT_IDLE) != NULL ||
+           srcswitch_status().state != SRCSWITCH_STATE_IDLE)
+            vol_hud_quiet(2000);
+        prev_dacvol_owned = dacvol_owned;
+        int vol_quiet = g_vol_quiet_until && (int32_t)(lv_tick_get() - g_vol_quiet_until) < 0;
         int vol_shown = -1;
         if(st.volume_seq != last_vol_seq){
             last_vol_seq = st.volume_seq;
-            if(!dacvol_owns_volume()){
+            if(!dacvol_owned && !vol_quiet){
                 power_note_input();
                 if(srcswitch_dac_level_settled() && st.volume > 0) cfg_set_int("dac_volume", st.volume);
                 vol_shown = st.volume;

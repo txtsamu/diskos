@@ -55,6 +55,10 @@ static struct {
     const char *reason;
 } g_tx;
 
+static void tx_restart_settle(void){
+    if(g_tx.active) g_tx.started_at = now_nonzero(now_ms());
+    notify(SRCSWITCH_EV_SETTLE_RESTART);
+}
 static void tx_fail(const char *why){
     if(!g_tx.active) return;
     g_tx.active = 0; g_tx.failed = 1;
@@ -112,7 +116,7 @@ static void dac_exit_tick(void){
     int m = g_dacx.mode;
     g_dacx.active = 0;
     fprintf(stderr, "usb dac: gadget gone, continuing the switch to mode %d\n", m); fflush(stderr);
-    if(source_switch(m, 1) == 0) notify(SRCSWITCH_EV_SETTLE_RESTART);
+    if(source_switch(m, 1) == 0) tx_restart_settle();
     else leave_end(NULL);
 }
 static int dac_exit_begin(int mode){
@@ -143,8 +147,8 @@ static void dbg_exit_tick(void){
     int m = g_dbgx.mode;
     g_dbgx.active = 0;
     fprintf(stderr, "usb debug: gadget gone, continuing the switch to mode %d\n", m); fflush(stderr);
-    if(m == 0){ E->toast("USB Debug is off"); notify(SRCSWITCH_EV_SETTLE_RESTART); notify(SRCSWITCH_EV_CHANGED); return; }
-    if(source_switch(m, 1) == 0) notify(SRCSWITCH_EV_SETTLE_RESTART);
+    if(m == 0){ E->toast("USB Debug is off"); tx_restart_settle(); notify(SRCSWITCH_EV_CHANGED); return; }
+    if(source_switch(m, 1) == 0) tx_restart_settle();
     else leave_end(NULL);
 }
 static int g_dac_carry_vol = -1;
@@ -176,7 +180,7 @@ static void leave_tick(void){
     int m = g_leave.mode;
     tm_stop(&g_leave.tm);
     outroute_save_usb_audio(0);
-    notify(SRCSWITCH_EV_SETTLE_RESTART);
+    tx_restart_settle();
     if(source_switch(m, 0) != 0){ leave_end(NULL); return; }
     E->toast(srcswitch_switch_msg(m));
 }
@@ -257,7 +261,7 @@ static void pending_tick(void){
     if(m == SRCSWITCH_MODE_USB_AUDIO && admit_check(ADMIT_OUTPUT_SWITCH) != NULL) return;
     tm_stop(&g_pend.tm);
     if(source_switch(m, 0) == 0){
-        notify(SRCSWITCH_EV_SETTLE_RESTART);
+        tx_restart_settle();
         E->toast(srcswitch_switch_msg(m));
     }
     notify(SRCSWITCH_EV_CHANGED);
@@ -308,7 +312,7 @@ static int source_switch(int mode, int exit_done){
     { const char *why = sd_switch_refusal(); if(why){ E->toast(why); return -1; } }
     if(mode != SRCSWITCH_MODE_LOCAL && mode != SRCSWITCH_MODE_USB_STORAGE && sd_host_owned()) return storage_leave(mode);
     if(needs_local(mode)) return via_local(mode, exit_done);
-    if(mode == SRCSWITCH_MODE_LOCAL && outroute_route() == OUT_USB) return outroute_pick(OUT_INTERNAL, OUTROUTE_MODE);
+    if(mode == SRCSWITCH_MODE_LOCAL && outroute_route() == OUT_USB) return outroute_pick(OUT_INTERNAL, OUTROUTE_MODE_STAY_PAUSED);
     if(mode == SRCSWITCH_MODE_USB_AUDIO) return outroute_pick(OUT_USB, OUTROUTE_MODE);
     g_sd_target = -1;
     if(mode == SRCSWITCH_MODE_USB_STORAGE) return sd_export_begin();

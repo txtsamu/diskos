@@ -62,9 +62,9 @@ static int  tm_due(tm_t *t){
 static int g_route = OUT_INTERNAL;
 static unsigned g_route_gen = 0;
 static char g_bt_mac[OUTROUTE_MAC_LEN] = "";
-static struct { int target, was_playing, full; unsigned gen; char path[256]; long pos; uint32_t t0, quiet0; tm_t tm; } g_osw;
+static struct { int target, was_playing, had_playing, full; unsigned gen; char path[256]; long pos; uint32_t t0, quiet0; tm_t tm; } g_osw;
 static int g_rec = 0; static unsigned g_rec_gen = 0; static tm_t g_rec_tm;
-static struct { tm_t tm; uint32_t t0, seen; } g_usbw;
+static struct { tm_t tm; uint32_t t0, seen; int announced; } g_usbw;
 static tm_t g_usbgone; static int g_usbgone_miss, g_usbgone_tries;
 static struct { tm_t tm; unsigned gen; } g_chg;
 
@@ -294,8 +294,9 @@ static void usbw_tick(void){
     if(ipc_generation() != g_osw.gen){ tm_stop(&g_usbw.tm); outroute_reset(); outroute_save_usb_audio(0); E->toast("Player restarted - try again"); notify(); return; }
     if(out_usb_card_ok()){
         if(!g_usbw.seen) g_usbw.seen = now_ms() ? now_ms() : 1;
+        if(!g_usbw.announced){ g_usbw.announced = 1; E->toast("USB DAC connected"); }
         if(elapsed(g_usbw.seen) < OUT_USB_SETTLE_MS) return;
-        tm_stop(&g_usbw.tm); E->toast("USB DAC connected"); out_resume(1); usbgone_start(); notify();
+        tm_stop(&g_usbw.tm); out_resume(1); usbgone_start(); notify();
         outroute_save_usb_audio(1);
         return;
     }
@@ -314,8 +315,8 @@ static void usbw_tick(void){
     notify();
 }
 static void usbw_start(void){
-    g_usbw.t0 = now_ms(); g_usbw.seen = 0;
-    tm_start(&g_usbw.tm, 250);
+    g_usbw.t0 = now_ms(); g_usbw.seen = 0; g_usbw.announced = 0;
+    tm_start(&g_usbw.tm, 100);
     E->toast("Powering USB DAC...");
 }
 static int out_run(void){
@@ -350,9 +351,9 @@ static void osw_tick(void){
     if(ipc_generation() != g_osw.gen){ osw_stop("Player restarted - try again", 0); return; }
     if(strcmp(st.path, g_osw.path) != 0){ osw_stop("Track changed - try again", 0); return; }
     if(elapsed(g_osw.t0) >= OUT_WAIT_MS){ osw_stop("Player is busy - try again", 0); return; }
-    if(E->playing()) g_osw.quiet0 = 0;
+    if(E->playing()){ g_osw.quiet0 = 0; g_osw.had_playing = 1; }
     else if(!g_osw.quiet0) g_osw.quiet0 = now_ms() ? now_ms() : 1;
-    if(!g_osw.quiet0 || elapsed(g_osw.quiet0) < OUT_QUIET_MS){
+    if(g_osw.had_playing && (!g_osw.quiet0 || elapsed(g_osw.quiet0) < OUT_QUIET_MS)){
         return;
     }
     const char *why = E->switch_blocked();
@@ -370,7 +371,7 @@ int outroute_pick(int target, outroute_how_t how){
     int was_playing = E->playing();
     player_view_t st; ipc_get_view(&st);
     memset(&g_osw, 0, sizeof g_osw);
-    g_osw.target = target; g_osw.was_playing = was_playing;
+    g_osw.target = target; g_osw.was_playing = was_playing; g_osw.had_playing = was_playing;
     g_osw.full = how != OUTROUTE_SETTING || target == OUT_USB || outroute_route() == OUT_USB;
     g_osw.gen = ipc_generation(); g_osw.pos = st.have_track ? st.position_ms : 0;
     snprintf(g_osw.path, sizeof g_osw.path, "%s", st.have_track ? st.path : "");
