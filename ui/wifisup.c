@@ -29,6 +29,11 @@
 #define RECO_WINDOW_MS 30000
 #define RECO_PROBE_MS  1000
 
+#define LEASE_FAIL_MIN_MS 1000
+#define LEASE_FAIL_MAX_MS 30000
+#define LEASE_EVENT_MIN_MS 1000
+#define LEASE_EVENT_STABLE_MS 5000
+
 static struct wifisup_env env;
 
 struct wifi_proc { int pid; unsigned long long start; };
@@ -41,6 +46,8 @@ static char g_lease_dir[256];
 static long g_lease_offset;
 static pid_t g_lease_helper;
 static uint32_t g_lease_check, g_lease_retry_ms = 100;
+static uint32_t g_lease_fail_ms = LEASE_FAIL_MIN_MS;
+static uint32_t g_lease_event_ms = LEASE_EVENT_MIN_MS, g_lease_event_due, g_lease_event_at;
 static int g_lease_settled;
 
 static int      g_reco_hold;
@@ -87,6 +94,9 @@ void wifisup_reset(void){
     memset(&g_lease, 0, sizeof g_lease);
     g_lease_dir[0] = 0; g_lease_offset = 0; g_lease_helper = 0;
     g_lease_check = 0; g_lease_retry_ms = 100; g_lease_settled = 0;
+    g_lease_fail_ms = LEASE_FAIL_MIN_MS;
+    g_lease_event_ms = LEASE_EVENT_MIN_MS; g_lease_event_due = 0;
+    g_lease_event_at = 0;
     g_reco_hold = 0; g_reco_gen = 0xFFFFFFFFu;
     g_reco_rx0 = g_reco_epoch0 = 0;
     g_reco_armed_at = g_reco_first_rx_at = g_reco_probe_at = g_reco_eval_at = 0;
@@ -233,7 +243,7 @@ static int wifi_proc_stat(int pid, struct wifi_proc *p, int *parent){
     char path[320], buf[1024]; snprintf(path, sizeof path, "%s/%d/stat", WIFISUP_PROC_ROOT, pid);
     FILE *f = fopen(path, "r"); if(!f) return 0;
     char *r = fgets(buf, sizeof buf, f); fclose(f);
-    char *q = r ? strrchr(buf, ')') : NULL; if(!q) return 0;
+    char *q = r ? strrchr(buf, ')') : NULL; if(!q || q[1] != ' ') return 0;
     char *save, *t = strtok_r(q + 2, " ", &save); unsigned long long start = 0;
     for(int field = 3; t && field <= 22; field++, t = strtok_r(NULL, " ", &save)){
         if(field == 4) *parent = atoi(t);
@@ -411,8 +421,14 @@ int wifisup_lease_phase(void){ return g_lease.phase; }
 int wifisup_net_id(void){ return g_lease.net.id; }
 
 static void wifi_lease_events(void){
-    if(g_lease_helper > 0 && env.event_poll && env.event_poll(g_lease_helper) == 0) return;
-    g_lease_helper = 0;
+    if(g_lease_helper > 0){
+        if(env.event_poll && env.event_poll(g_lease_helper) == 0){
+            if(tick() - g_lease_event_at >= LEASE_EVENT_STABLE_MS) g_lease_event_ms = LEASE_EVENT_MIN_MS;
+            return;
+        }
+        g_lease_helper = 0;
+    }
+    if((int32_t)(tick() - g_lease_event_due) < 0) return;
     if(!g_lease_dir[0]){
         snprintf(g_lease_dir, sizeof g_lease_dir, "%s/diskos-wifi-XXXXXX", WIFISUP_TMP_DIR);
         if(!mkdtemp(g_lease_dir)){ g_lease_dir[0] = 0; return; }
@@ -425,6 +441,10 @@ static void wifi_lease_events(void){
     char path[320]; snprintf(path, sizeof path, "%s/action", g_lease_dir);
     pid_t pid = env.event_spawn(path);
     g_lease_helper = pid > 0 ? pid : 0;
+    g_lease_event_at = tick();
+    g_lease_event_due = tick() + g_lease_event_ms;
+    g_lease_event_ms *= 2;
+    if(g_lease_event_ms > LEASE_FAIL_MAX_MS) g_lease_event_ms = LEASE_FAIL_MAX_MS;
 }
 
 static int wifi_lease_slow(void){
@@ -436,9 +456,25 @@ static void wifi_lease_retry_reset(void){
     g_lease_retry_ms = 100; g_lease_check = tick() - 100;
 }
 
-void wifisup_retry_reset(void){ wifi_lease_retry_reset(); }
+static void wifi_lease_backoff_reset(void){
+    g_lease_fail_ms = LEASE_FAIL_MIN_MS;
+    g_lease_event_ms = LEASE_EVENT_MIN_MS;
+    g_lease_event_due = tick();
+}
 
-void wifisup_intent_bump(void){ g_intent_epoch++; }
+void wifisup_retry_reset(void){
+    wifi_lease_retry_reset();
+    wifi_lease_backoff_reset();
+    g_lease_check = tick() - LEASE_FAIL_MIN_MS;
+}
+
+void wifisup_intent_bump(void){ g_intent_epoch++; wifi_lease_backoff_reset(); }
+
+static uint32_t wifi_lease_interval(void){
+    uint32_t ms = wifi_lease_slow() ? g_lease_retry_ms : 100;
+    if(g_lease.phase == WIFISUP_LEASE_FAILED && g_lease_fail_ms > ms) ms = g_lease_fail_ms;
+    return ms;
+}
 
 static void wifi_lease_step(void){
     int want_now = cfg_get("wifi_on", 1), lit = ui_backlight_on(), screen = ui_screen_id();
@@ -446,14 +482,24 @@ static void wifi_lease_step(void){
     uint32_t t, idle;
     do { t = tick(); idle = env.inactive_time ? env.inactive_time() : 0; } while(tick() != t);
     uint32_t input = t - idle;
-    if(g_step_intent != g_intent_epoch || g_step_player != gen || g_step_want_prev != want_now ||
+    int intent_changed = g_step_intent != g_intent_epoch;
+    if(intent_changed || g_step_player != gen || g_step_want_prev != want_now ||
        (lit && !g_step_lit_prev) || g_step_screen_prev != screen || input != g_step_input_prev)
         wifi_lease_retry_reset();
+    if(intent_changed){
+        wifi_lease_backoff_reset();
+        g_lease_check = tick() - LEASE_FAIL_MIN_MS;
+    }
     g_step_intent = g_intent_epoch; g_step_player = gen; g_step_want_prev = want_now;
     g_step_lit_prev = lit; g_step_screen_prev = screen; g_step_input_prev = input;
     if(!wifi_lease_slow()) g_lease_retry_ms = 100;
-    else if(tick() - g_lease_check < g_lease_retry_ms) return;
+    int gated = wifi_lease_slow() || g_lease.phase == WIFISUP_LEASE_FAILED;
+    if(gated && tick() - g_lease_check < wifi_lease_interval()) return;
     g_lease_check = tick();
+    if(g_lease.phase == WIFISUP_LEASE_FAILED){
+        g_lease_fail_ms *= 2;
+        if(g_lease_fail_ms > LEASE_FAIL_MAX_MS) g_lease_fail_ms = LEASE_FAIL_MAX_MS;
+    }
     if(!cfg_get("wifi_on", 1)) {
         g_lease.phase = WIFISUP_LEASE_FAILED; g_lease.resume = WIFISUP_LEASE_NONE;
         if(g_lease_helper > 0){
@@ -471,6 +517,7 @@ static void wifi_lease_step(void){
     struct wifi_obs o; wifi_lease_observe(&o, status); wifi_lease_advance(&o, tick());
     g_lease.net.allowed = o.allowed && o.ip == 1 && o.idle;
     if(!o.allowed || g_lease.phase == WIFISUP_LEASE_READY || g_lease.phase == WIFISUP_LEASE_FAILED) g_lease_settled = 1;
+    if(g_lease.phase == WIFISUP_LEASE_READY) g_lease_fail_ms = LEASE_FAIL_MIN_MS;
     if(wifi_lease_slow()){
         g_lease_retry_ms *= 2;
         if(g_lease_retry_ms > 4000) g_lease_retry_ms = 4000;
@@ -491,7 +538,7 @@ static int lease_event_line(const char *event){
             g_lease.resume = g_lease.phase; g_lease.phase = WIFISUP_LEASE_FAILED;
         }
     } else if(!strstr(event, "CONNECTED")) return 0;
-    wifi_lease_retry_reset();
+    wifisup_retry_reset();
     wifi_lease_step();
     return 1;
 }
