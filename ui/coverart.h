@@ -22,6 +22,32 @@ typedef struct {
 
 typedef enum { COVERART_IDLE, COVERART_CLEAR, COVERART_SHOW } coverart_event_t;
 
+typedef struct {
+    int      have_track, title_ready, online_art, is_book;
+    uint64_t token;
+    unsigned generation;
+    char     path[256];
+    char     artist[160];
+    char     album[160];
+    char     title[IPC_TITLE_CAPACITY];
+} coverart_want_t;
+
+typedef enum {
+    COVERART_SYNC_IDLE,
+    COVERART_SYNC_HOLD,
+    COVERART_SYNC_LOADING,
+    COVERART_SYNC_CLEAR
+} coverart_sync_t;
+
+void coverart_art_key(const char *path, const char *album, int is_book, char *out, int cap);
+coverart_sync_t coverart_sync(const coverart_want_t *want);
+coverart_event_t coverart_take(coverart_job_t *shown);
+int  coverart_pending(void);
+int  coverart_online_ready_now(int online_art);
+void coverart_invalidate(void);
+void coverart_reset(void);
+unsigned coverart_request_seq(void);
+
 int  coverart_request(const coverart_job_t *job);
 void coverart_clear(void);
 int  coverart_busy(int *missed);

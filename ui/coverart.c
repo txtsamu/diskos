@@ -16,6 +16,11 @@
 #define COVERART_PW_THUMB "/tmp/pw_thumb.bmp"
 #define COVERART_PW_BACKDROP "/tmp/pw_backdrop.bmp"
 #endif
+#ifndef COVERART_SLOT_COVER
+#define COVERART_SLOT_COVER "/tmp/cover%d.bmp"
+#define COVERART_SLOT_THUMB "/tmp/thumb%d.bmp"
+#define COVERART_SLOT_BACKDROP "/tmp/backdrop%d.bmp"
+#endif
 #ifndef COVERART_SHARP_OUT
 #define COVERART_SHARP_OUT "/tmp/.diskos-vinyl-%u.bgra"
 #endif
@@ -229,6 +234,117 @@ int coverart_online_ready(const char *track, int online_art)
 {
     char got[512];
     return E.net_take_ready(got, sizeof got) && online_art && strcmp(got, track) == 0;
+}
+
+static struct {
+    coverart_want_t want;
+    char     key[420];
+    char     applied_key[420];
+    int      pending, shown, applied;
+    uint64_t token;
+    unsigned generation;
+} g_want;
+
+void coverart_reset(void)
+{
+    memset(&g_want, 0, sizeof g_want);
+}
+
+void coverart_invalidate(void)
+{
+    g_want.want.path[0] = '\0';
+    g_want.applied_key[0] = '\0';
+    g_want.pending = 0;
+    g_want.applied = 0;
+}
+
+unsigned coverart_request_seq(void)
+{
+    pthread_mutex_lock(&g_art_mu);
+    unsigned seq = g_art_req;
+    pthread_mutex_unlock(&g_art_mu);
+    return seq;
+}
+
+void coverart_art_key(const char *path, const char *album, int is_book, char *out, int cap)
+{
+    if(is_book){ snprintf(out, (size_t)cap, "%s", path); return; }
+    char dir[256]; cpy(dir, sizeof dir, path);
+    char *slash = strrchr(dir, '/'); if(slash) *slash = '\0'; else dir[0] = '\0';
+    snprintf(out, (size_t)cap, "%s\n%s", album, dir);
+}
+
+static int art_issue(const coverart_want_t *w, int online_only)
+{
+    int nidx = g_want.shown ^ 1;
+    coverart_job_t job; memset(&job, 0, sizeof job);
+    job.idx = nidx;
+    cpy(job.track, sizeof job.track, w->path);
+    cpy(job.art_key, sizeof job.art_key, g_want.key);
+    cpy(job.artist, sizeof job.artist, w->artist);
+    cpy(job.album, sizeof job.album, w->album);
+    cpy(job.title, sizeof job.title, w->title_ready ? w->title : "");
+    job.online_only = online_only;
+    job.online = w->title_ready && w->online_art;
+    snprintf(job.out, sizeof job.out, COVERART_SLOT_COVER, nidx);
+    snprintf(job.tout, sizeof job.tout, COVERART_SLOT_THUMB, nidx);
+    snprintf(job.bout, sizeof job.bout, COVERART_SLOT_BACKDROP, nidx);
+    return coverart_request(&job);
+}
+
+coverart_sync_t coverart_sync(const coverart_want_t *want)
+{
+    int path_changed = strcmp(g_want.want.path, want->path) != 0;
+    int identity_changed = want->token != g_want.token || want->generation != g_want.generation;
+    g_want.want = *want;
+    if(path_changed || identity_changed){
+        g_want.token = want->token;
+        g_want.generation = want->generation;
+        g_want.pending = want->have_track && !want->title_ready && want->online_art;
+    }
+    int online_only = 0;
+    if(!path_changed){
+        if(!g_want.pending) return COVERART_SYNC_IDLE;
+        if(!want->have_track){ g_want.pending = 0; return COVERART_SYNC_IDLE; }
+        if(!want->title_ready) return COVERART_SYNC_IDLE;
+        int missed;
+        if(coverart_busy(&missed)) return COVERART_SYNC_IDLE;
+        g_want.pending = 0;
+        if(!missed || !want->online_art) return COVERART_SYNC_IDLE;
+        online_only = 1;
+    }
+    coverart_art_key(want->path, want->album, want->is_book, g_want.key, sizeof g_want.key);
+    if(want->album[0] && g_want.applied && strcmp(g_want.applied_key, g_want.key) == 0){
+        g_want.pending = 0;
+        return COVERART_SYNC_HOLD;
+    }
+    if(!want->path[0]) return COVERART_SYNC_CLEAR;
+    if(art_issue(want, online_only) != 0) return COVERART_SYNC_CLEAR;
+    return COVERART_SYNC_LOADING;
+}
+
+int coverart_pending(void){ return g_want.pending; }
+
+int coverart_online_ready_now(int online_art)
+{
+    return coverart_online_ready(g_want.want.path, online_art);
+}
+
+coverart_event_t coverart_take(coverart_job_t *shown)
+{
+    coverart_job_t res;
+    coverart_event_t ev = coverart_poll(g_want.key, g_want.want.online_art, &res);
+    if(ev == COVERART_SHOW){
+        g_want.applied = 1;
+        g_want.shown = res.idx;
+        cpy(g_want.applied_key, sizeof g_want.applied_key, res.art_key);
+        if(res.from_net) g_want.applied_key[0] = '\0';
+        *shown = res;
+    } else if(ev == COVERART_CLEAR){
+        g_want.applied = 0;
+        g_want.applied_key[0] = '\0';
+    }
+    return ev;
 }
 
 static char            pwq[PWQ_MAX][512];

@@ -102,6 +102,23 @@ static void force_republishes_the_same_view(void){
     nowplay_publish(&env, &v, &e, 1, 1, 1);
     expect(1,1,1,1,0,0,1,1,1);
 }
+static void applied_art_republishes_once(void){
+    track("/a.flac", "A", "X"); prime();
+    nowplay_art_applied(); nowplay_art_applied();
+    publish(1);
+    expect(1,1,1,1,1,1,1,1,1);
+    zero();
+    publish(1);
+    expect(0,0,0,0,0,0,0,0,0);
+}
+static void invisible_art_apply_defers_to_next_publish(void){
+    track("/a.flac", "A", "X"); prime();
+    nowplay_art_applied();
+    nowplay_publish(&env, &v, &e, 1, 0, 0);
+    expect(0,0,0,0,0,0,0,0,0);
+    publish(1);
+    expect(1,1,1,1,1,1,1,1,1);
+}
 
 int main(void){
     first_publish_calls_every_sink();
@@ -113,6 +130,8 @@ int main(void){
     invisible_defers_the_update();
     invalidate_forces_the_next_publish();
     force_republishes_the_same_view();
+    applied_art_republishes_once();
+    invisible_art_apply_defers_to_next_publish();
     puts("nowplay_test: ok");
     return 0;
 }

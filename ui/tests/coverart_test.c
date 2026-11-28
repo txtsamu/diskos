@@ -153,6 +153,7 @@ static void reset(void){
     coverart_set_env(&FAKE);
     coverart_prewarm_reset();
     coverart_prewarm_mode(0);
+    coverart_reset();
 }
 
 static void mkjob(coverart_job_t *j, const char *track, const char *key, int online){
@@ -181,6 +182,80 @@ static coverart_event_t wait_event(const char *want, int online, coverart_job_t 
 static void settle(void){
     int missed;
     for(int i = 0; i < 5000 && coverart_busy(&missed); i++){ coverart_job_t r; (void)coverart_poll("", 0, &r); usleep(2000); }
+}
+
+static coverart_want_t mkwant(const char *path, const char *album, uint64_t token){
+    coverart_want_t w; memset(&w, 0, sizeof w);
+    w.have_track = 1; w.title_ready = 1; w.token = token; w.generation = 1;
+    snprintf(w.path, sizeof w.path, "%s", path);
+    snprintf(w.album, sizeof w.album, "%s", album);
+    snprintf(w.artist, sizeof w.artist, "Artist");
+    snprintf(w.title, sizeof w.title, "Title");
+    return w;
+}
+
+static coverart_event_t take_event(coverart_job_t *out){
+    for(int i = 0; i < 5000; i++){
+        coverart_event_t ev = coverart_take(out);
+        if(ev != COVERART_IDLE) return ev;
+        int missed;
+        if(!coverart_busy(&missed)) return COVERART_IDLE;
+        usleep(2000);
+    }
+    return COVERART_IDLE;
+}
+
+static void test_art_key(void){
+    char key[420];
+    coverart_art_key("/music/Album/01.flac", "Album", 0, key, sizeof key);
+    CHECK(!strcmp(key, "Album\n/music/Album"));
+    coverart_art_key("/books/Book.m4b", "Book Album", 1, key, sizeof key);
+    CHECK(!strcmp(key, "/books/Book.m4b"));
+    coverart_art_key("track.flac", "Album", 0, key, sizeof key);
+    CHECK(!strcmp(key, "Album\n"));
+}
+
+static void test_slot_pingpong(void){
+    reset();
+    coverart_job_t got;
+    coverart_want_t w = mkwant("/music/a/one.flac", "Alb", 1);
+    CHECK(coverart_sync(&w) == COVERART_SYNC_LOADING);
+    CHECK(take_event(&got) == COVERART_SHOW);
+    int first = got.idx;
+    CHECK(first == 0 || first == 1);
+    CHECK(coverart_sync(&w) == COVERART_SYNC_IDLE);
+    coverart_want_t w2 = mkwant("/music/a/two.flac", "Alb", 1);
+    CHECK(coverart_sync(&w2) == COVERART_SYNC_HOLD);
+    coverart_want_t w3 = mkwant("/music/b/three.flac", "Other", 1);
+    CHECK(coverart_sync(&w3) == COVERART_SYNC_LOADING);
+    CHECK(take_event(&got) == COVERART_SHOW);
+    CHECK(got.idx == (first ^ 1));
+    coverart_want_t w4 = mkwant("/music/c/four.flac", "Third", 1);
+    CHECK(coverart_sync(&w4) == COVERART_SYNC_LOADING);
+    CHECK(take_event(&got) == COVERART_SHOW);
+    CHECK(got.idx == first);
+}
+
+static void test_online_retry(void){
+    reset();
+    coverart_job_t got;
+    coverart_want_t w = mkwant("/music/a/bad.flac", "Alb", 7);
+    w.title_ready = 0; w.online_art = 1;
+    unsigned seq0 = coverart_request_seq();
+    CHECK(coverart_sync(&w) == COVERART_SYNC_LOADING);
+    CHECK(coverart_request_seq() == seq0 + 1);
+    CHECK(coverart_pending() == 1);
+    CHECK(take_event(&got) == COVERART_CLEAR);
+    CHECK(coverart_pending() == 1);
+    w.title_ready = 1;
+    unsigned seq1 = coverart_request_seq();
+    CHECK(coverart_sync(&w) == COVERART_SYNC_LOADING);
+    CHECK(coverart_pending() == 0);
+    CHECK(coverart_request_seq() == seq1 + 1);
+    g_net_have_ret = 1; snprintf(g_net_path, sizeof g_net_path, "/net/retry.jpg"); g_kind = 7;
+    CHECK(take_event(&got) == COVERART_SHOW);
+    CHECK(got.from_net && n_net_have == 1 && n_decode == 2 && !strcmp(g_src[1], "/net/retry.jpg"));
+    CHECK(!strcmp(got.art_key, "Alb\n/music/a"));
 }
 
 static void test_accent(void){
@@ -552,6 +627,9 @@ int main(void){
     test_clear();
     test_miss_and_online();
     test_online_ready();
+    test_art_key();
+    test_slot_pingpong();
+    test_online_retry();
     test_prewarm_gating();
     test_prewarm_walk();
     test_prewarm_queue();

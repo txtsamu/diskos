@@ -18,6 +18,7 @@ struct nowplay_env {
 };
 
 void nowplay_invalidate(void);
+void nowplay_art_applied(void);
 void nowplay_publish(const struct nowplay_env *env, const player_view_t *view,
                      const player_evidence_t *ev, int playing, int visible, int force);
 
