@@ -114,6 +114,37 @@ Changes in this fork since 1.2.1. Flashed and checked on a Snowsky Disc running 
 
 ### Fixed
 
+- **Library and database audit fixes (`ui/scanner.c`, `ui/mdb_core.c`, `ui/musicdb.c`).** The scan thread now frees
+  `g_rows`, `g_cues` and `g_isos` under `g_mu` before clearing `g_active`, so a new scan cannot race the teardown;
+  CUE sheets are read into a buffer sized from `fstat`, and the first scan creates the album, artist, album-artist,
+  genre and playlist-name indexes. The song-info worker reads through `mdb_core_db_ro()` instead of the main handle.
+  Index creation is idempotent and re-run after a scan, with expression indexes for `trim(ALBUM)` and
+  `COALESCE(ALBUM_ARTIST,ARTIST)`, plus the stock `LIST_SONG_0`, `LIST_SONG_3` and `PEQ` cleanup indexes. The queue
+  handle is mutex-protected and opened `FULLMUTEX`, `mdb_core_close()` uses `sqlite3_close_v2()`, PEQ writes are
+  transactional, subtrack planning batches its path lookups, and `mdb_checkpoint()` uses `TRUNCATE` and logs failures.
+- **Wi-Fi, Bluetooth and network timeouts (`ui/wifisup.c`, `ui/bt.c`, `ui/http.c`, `ui/ota.c`).** A persistent DHCP
+  `FAILED` state now backs off 1 s, 2 s, 4 s, 8 s, 16 s and 30 s instead of capturing `wpa_cli status` every 100 ms,
+  and the `wpa_cli -a` listener respawn backs off on repeated exits. Every `bluetoothctl` call has a finite timeout
+  (2.5 s to 20 s), the scan worker owns `g_scan_running`, and enable/disable is serialized with a generation marker so
+  a late teardown cannot kill a new enable. HTTP requests without an explicit timeout get a cap-scaled deadline
+  (`max(60 s, cap / 8 KiB/s + 60 s)`) and a 1 KiB/s low-speed floor, DNS and TLS sessions are shared across request
+  threads, and the OTA verifier gets a 120 s deadline instead of none.
+- **Lifecycle, settings and playlist audit fixes (`ui/cardclose.c`, `ui/restart.c`, `ui/power.c`, `ui/settings.c`,
+  `ui/playlistdb.c`).** `cardclose_begin()` refuses a second drain/sync and callers arm it before quiescing, so a
+  shutdown during restart (or the reverse) no longer strands a `sync` child; WAL checkpoints now run after quiesce on
+  both paths. Returning to Automatic writes the RTC in UTC before removing `localtime`, and a failed theme reload
+  restores the previous zone and RTC. The M3U import runs on a worker with a completion toast, builds one suffix index
+  per import, reuses its prepared statements, sizes its buffer from `fstat`, and keeps `BEGIN IMMEDIATE` around the
+  writes only. Missing `lv_timer_create()` results are handled.
+- **Remaining audit fixes (`ui/theme_kits.c`, `ui/netart.c`, `ui/ipc.c`, `ui/sdio.c`, `ui/config.c`,
+  `ui/command_spawn.c`, `ui/coverart.c`, `ui/folderbrowser.c`, `ui/dacvol.c`, `src/launcher/diskos_launch.c`,
+  `tools/tinj.c`, `src/usbboot/usbboot.c`, `ui/touchcap.c`, `ui/touchdisc.c`, `diskos_installer/`).** The Bauhaus row
+  decor is linear instead of O(n²). Net art ages future timestamps as expired and prunes outside the file lock; IPC
+  receive uses `poll` and the transmit queue backs off; the SD mode lock and config writes no longer hold their mutex
+  across fsync; `command_spawn_lifetime()` rejects relative paths and uses `execv`, and the reap pool is larger. Cover
+  art foreground decode waits for a same-key prewarm, the folder browser batches ISO presence checks, and DAC volume
+  recovery is capped. The launcher log write is clamped, the touch injector flips to `359 - x`, elapsed times use
+  `CLOCK_MONOTONIC`, and the installer and flash helpers close files before unlinking.
 - **Post-merge regressions from the module consolidation (`82ffa18`).** Bounded capture no longer reports an exact fit
   when the buffer fills exactly and another byte follows: the pipe stays open on `EAGAIN`, a late byte sets the truncation
   flag, and `pipe2(O_CLOEXEC)` replaces the plain pipe. `command_run()` fails at once on `ECHILD` instead of spinning to

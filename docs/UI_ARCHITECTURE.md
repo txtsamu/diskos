@@ -52,7 +52,10 @@ run the sync child (15 s), then unmount through the **Release ladder**. Each end
 - Restart quiesces first, then runs the shared close, optionally arms flash mode, then reboots.
 
 `cardclose_begin()` takes a `struct cardclose_ops` of drain, sync, kill, unmount and clock callbacks; `cardclose_tick()`
-advances one phase per call; the UI drives it from its 100 ms timer.
+advances one phase per call; the UI drives it from its 100 ms timer. A second begin while a machine is draining or
+syncing is refused with `CARDCLOSE_BUSY`, and both callers arm the machine before touching the shared SD quiesce gate,
+so a refused power request cannot release a restart's quiesce (or the reverse). Taking over a finished machine kills a
+leftover sync child. The WAL checkpoint runs after quiesce on both paths.
 
 Tests: `ui/tests/cardclose_test.c`.
 
@@ -181,8 +184,9 @@ capture, one async handle and one deferred reaper:
   non-blocking reads so a grandchild holding the pipe cannot stall the caller. The pipe stays open while the child
   runs, so a byte that arrives after the buffer filled exactly still sets truncation instead of reading as an exact fit.
 - `command_spawn_lifetime()` starts a child that must die with the UI. `posix_spawn` cannot set `PR_SET_PDEATHSIG`, so
-  this path uses `fork`, keeps its own process group and checks the parent after the call. The `wpa_cli -a` listener
-  uses it.
+  this path uses `fork`, keeps its own process group and checks the parent after the call. It requires an absolute
+  `argv[0]` and uses `execv`, because `execvp` is not async-signal-safe after `fork` in a threaded process. The
+  `wpa_cli -a` listener uses it.
 - `command_child_start()`, `command_child_poll()`, `command_child_abort()`, `command_child_exit()` and
   `command_child_len()` are the handle-based async path for work that must not block the main thread.
 - `command_reap_sweep()` drains the single deferred pool, fed by `command_abort()`, `command_run_kill()` and
@@ -245,9 +249,13 @@ including the in-memory suffix index.
 - `mdb_core_set_path()` is accepted only before a handle opens, so a host test points the real object files at a temp
   database instead of macro-overriding `sqlite3_open_v2`.
 - The four handles and their read/write leases stay behind `mdb_core_*` accessors; feature modules do not open SQLite
-  themselves.
+  themselves. The queue handle has its own mutex and `FULLMUTEX`, and the song-info worker uses the read-only handle.
+- `mdb_core_ensure_indexes()` is idempotent and re-runs after a scan creates `SONG`, so the trimmed-album, coalesced
+  owner, suffix and stock-queue indexes do not wait for a UI restart. Index DDL failures are logged.
+- `playlistdb` runs the M3U walk on a worker, builds one suffix index per import, reuses its prepared statements, and
+  keeps `BEGIN IMMEDIATE` around the writes only.
 - `musicdb.c` keeps the library index and search, plans and Up Next, audiobooks and the reserved slot, cover art accent
-  and prewarm, the UI read snapshot and PEQ presets.
+  and prewarm, the UI read snapshot and PEQ presets. `mdb_checkpoint()` uses `TRUNCATE` and is called after quiesce.
 - `musicdb.h` includes `mdb_core.h` and `playlistdb.h`, so existing callers keep their names.
 
 Tests: `ui/tests/mdb_core_test.c`, `ui/tests/playlistdb_test.c`, `ui/tests/m3u_test.c`, `ui/tests/uiread_test.c`. The
@@ -281,6 +289,9 @@ and sends user actions.
   Bluetooth priority, with the same settle, give-up and window timings.
 - The lease machine keeps the five phases (`NONE`, `RELEASE`, `ACQUIRE`, `READY`, `FAILED`), the 100 ms fast poll and
   4 s idle backoff, the 250 ms connect poll, the 5 s supervise cadence and the 30 s re-up guard.
+- A persistent `FAILED` state backs off from 1 s to 30 s, and the `wpa_cli -a` listener respawn backs off on repeated
+  quick exits, so a broken association cannot capture status or respawn a helper ten times per second. A user intent
+  change and a `READY` transition reset the backoff.
 - An already-valid boot or restart lease enters `READY` without a release. An idle `udhcpc` gets `SIGUSR1` on first
   association. A `wpa_cli` `DISCONNECTED` during release or acquire moves to `FAILED`, and `CONNECTED` retries.
 - `struct wifisup_env` carries the clock, config, radio status and actions, capture and run, IPv4, signals, the event

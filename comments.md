@@ -10504,7 +10504,7 @@ synthetic multitouch events directly to /dev/input/event1 (the cst816t is MT typ
 kernel, writing input_event records to the evdev node injects them).
 
 COORDINATES: the panel is mounted rotated 180 degrees, and both diskOS and the stock UI rotate raw
-touch 180 internally, so a point shown at screen (x, y) is panel (360-x, 360-y). This tool takes
+touch 180 internally, so a point shown at screen (x, y) is panel (359-x, 359-y). This tool takes
 SCREEN coordinates (the same ones you read off an upright screenshot from diskos-shot.sh) and
 applies the flip for you. Coordinates are 0..359, origin top-left.
 
