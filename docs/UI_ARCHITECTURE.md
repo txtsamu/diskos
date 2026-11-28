@@ -245,6 +245,61 @@ including the in-memory suffix index.
 Tests: `ui/tests/mdb_core_test.c`, `ui/tests/playlistdb_test.c`, `ui/tests/m3u_test.c`, `ui/tests/uiread_test.c`. The
 `#define sqlite3_open_v2` plus `#include "../musicdb.c"` hack is gone; every one links normal objects.
 
+## Playback start
+
+`playctl` owns the transaction between a song, playlist, plan, queue row or book and the Player. `ui_play_list`,
+`ui_play_favorite`, `ui_play_playlist`, `ui_queue_jump`, `ui_play_plan`, `ui_play_song_by_path` and `ui_play_book` all
+live here, behind one header instead of three.
+
+- `ui_play_book` snapshots the book single-mode flag and the previous Player play mode. It sets single mode to 1 and
+  sends mode 4, and if the reserved-slot play fails it sends the previous mode back and restores the flag before
+  returning.
+- The reserved-slot reset sequence exists once in `prepare_reserved()`, shared by a playlist start and a `list_type`
+  of 5 plan start.
+- `struct playctl_env` carries admission, toast, book resume and end-of-chapter control, the book session handoff,
+  work-mode read and play-mode send, migration, the playreq calls and the mdb lookups. `playctl.c` does not include
+  LVGL.
+- `screens.h` includes `playctl.h`, so the caller modules keep their existing calls.
+
+Tests: `ui/tests/playctl_test.c` (successful list start, book failure rollback, book success handoff, reserved reset,
+admission rejection).
+
+## Wi-Fi supervision
+
+`wifisup` owns Wi-Fi radio policy and the DHCP lease state machine. `wifi.c` keeps the LVGL picker and info screens
+and sends user actions.
+
+- Boot reconciliation decides whether the radio may come up against the saved radios, the Player config and
+  Bluetooth priority, with the same settle, give-up and window timings.
+- The lease machine keeps the five phases (`NONE`, `RELEASE`, `ACQUIRE`, `READY`, `FAILED`), the 100 ms fast poll and
+  4 s idle backoff, the 250 ms connect poll, the 5 s supervise cadence and the 30 s re-up guard.
+- An already-valid boot or restart lease enters `READY` without a release. An idle `udhcpc` gets `SIGUSR1` on first
+  association. A `wpa_cli` `DISCONNECTED` during release or acquire moves to `FAILED`, and `CONNECTED` retries.
+- `struct wifisup_env` carries the clock, config, radio status and actions, capture and run, IPv4, signals, the event
+  helper and the UI hooks. `main.c` supplies the Disc adapters; `wifisup_test` supplies fakes and a fake `/proc` and
+  rfkill tree.
+- The `wpa_cli -a` event listener is spawned with `command_spawn_lifetime()`, so it keeps its own process group and
+  dies with the UI instead of surviving a crash and feeding duplicate lease events.
+
+Tests: `ui/tests/wifisup_test.c` (boot lease acceptance, network switch release and acquire, `SIGUSR1` wake, fast poll
+and backoff, event transitions, Bluetooth priority, connectivity verdict).
+
+## Boot splash and startup order
+
+`splash` draws the Miku animation on `lv_layer_top()` for at least 1 s and fades it over 250 ms.
+
+- `splash_start()` runs after `theme_init()` and `bootstate_start()`, and before `screen_show(start)` and the first
+  `lv_refr_now(NULL)`. The first composited frame therefore contains the opaque splash, and no Home pixel reaches
+  `/dev/fb0`. The relaunch path still skips the splash.
+- `splash_ready()` is called after the first main-loop `lv_timer_handler`. `splash_should_fade()` requires the minimum
+  time, that readiness call and `!bootstate_starting()`, so the splash cannot disappear before the UI can paint.
+- `splash_active()` stays true through the fade. While it is true the main loop holds `wifisup_supervise()`, and the
+  SD gate defers coldplug, art retry, cover art prewarm and Album Wall prewarm seed, polling in the meantime. The art
+  timer is paused and resumed with one immediate poll after the fade.
+- The watchdog disarm, the first-frame log, the status poll and `hwclock -s` are not deferred.
+
+Tests: `ui/tests/splash_test.c` (the fade predicate: minimum time, readiness and boot state).
+
 ## Build and test harness
 
 `ui/tests/Makefile` declares each host test once: `TESTS += name`, then `name_SRCS`, optional `name_DEPS`, `name_DEFS`,
