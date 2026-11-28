@@ -22,6 +22,7 @@
 #include <sys/stat.h>
 #include <signal.h>
 #include <sys/wait.h>
+#include <pthread.h>
 #include "sdio.h"
 #include "art.h"
 #include "coverart.h"
@@ -125,6 +126,7 @@ static void old_tags_rescan_del_cb(lv_event_t *e){
 }
 static void old_tags_rescan_watch(lv_obj_t *bt){
     lv_timer_t *t = lv_timer_create(old_tags_rescan_tick, 400, bt);
+    if(!t) return;
     old_tags_rescan_tick(t);
     lv_obj_add_event_cb(bt, old_tags_rescan_del_cb, LV_EVENT_DELETE, t);
 }
@@ -232,7 +234,13 @@ static int tz_install(const char *zone){
     return 0;
 }
 static int tz_clear(void){
-    if(unlink("/usr/data/localtime") != 0 && errno != ENOENT) return -1;
+    char *w[] = { "hwclock", "-w", "-u", NULL };
+    if(command_run(w, 4000) != 0) return -1;
+    if(unlink("/usr/data/localtime") != 0 && errno != ENOENT){
+        char *b[] = { "hwclock", "-w", NULL };
+        command_run(b, 4000);
+        return -1;
+    }
     int dfd = open("/usr/data", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if(dfd >= 0){ fsync(dfd); close(dfd); }
     return 0;
@@ -247,14 +255,52 @@ static void apply_timezone(int v){
         lv_async_call(detail_refresh_async, NULL);
         return;
     }
-    theme_reload_or_revert("tz_idx");
+    if(ui_theme_reload("settings") == 0) return;
+    int prev = g_set_prev, back = 0;
+    if(prev == 0) back = tz_clear();
+    else if(prev > 0 && prev < TZ_COUNT) back = tz_install(TZ_ZONE[prev]);
+    cfg_set_int("tz_idx", prev);
+    if(back != 0) ui_toast("Couldn't restore the time zone");
+    lv_async_call(detail_refresh_async, NULL);
 }
-static void apply_import_m3u(int v){ (void)v;
-    int n = mdb_import_m3u_sd("/tmp/sdcard");
+static pthread_mutex_t g_m3u_mu = PTHREAD_MUTEX_INITIALIZER;
+static int g_m3u_running, g_m3u_done, g_m3u_result;
+static lv_timer_t *g_m3u_timer;
+static void m3u_import_report(lv_timer_t *t){
+    pthread_mutex_lock(&g_m3u_mu);
+    int done = g_m3u_done, n = g_m3u_result;
+    if(done && g_m3u_timer == t){ g_m3u_timer = NULL; g_m3u_done = 0; }
+    pthread_mutex_unlock(&g_m3u_mu);
+    if(!done) return;
+    lv_timer_delete(t);
     char b[48];
     if(n <= 0) snprintf(b, sizeof b, "No new playlists found");
     else       snprintf(b, sizeof b, "Imported %d playlist%s", n, n==1 ? "" : "s");
     ui_toast(b);
+}
+static void *m3u_import_worker(void *arg){
+    (void)arg;
+    int n = mdb_import_m3u_sd("/tmp/sdcard");
+    pthread_mutex_lock(&g_m3u_mu);
+    g_m3u_result = n; g_m3u_done = 1; g_m3u_running = 0;
+    pthread_mutex_unlock(&g_m3u_mu);
+    return NULL;
+}
+static void apply_import_m3u(int v){ (void)v;
+    pthread_mutex_lock(&g_m3u_mu);
+    if(g_m3u_running || g_m3u_timer){ pthread_mutex_unlock(&g_m3u_mu); return; }
+    g_m3u_running = 1; g_m3u_done = 0;
+    lv_timer_t *tm = lv_timer_create(m3u_import_report, 200, NULL);
+    if(!tm){ g_m3u_running = 0; pthread_mutex_unlock(&g_m3u_mu); ui_toast("Couldn't start the import"); return; }
+    g_m3u_timer = tm;
+    pthread_mutex_unlock(&g_m3u_mu);
+    pthread_t th;
+    if(pthread_create(&th, NULL, m3u_import_worker, NULL) == 0){ pthread_detach(th); return; }
+    pthread_mutex_lock(&g_m3u_mu);
+    g_m3u_running = 0; g_m3u_timer = NULL;
+    pthread_mutex_unlock(&g_m3u_mu);
+    lv_timer_delete(tm);
+    ui_toast("Couldn't start the import");
 }
 static void apply_wifi(int v){ (void)v; wifi_open(); }
 static void apply_bt(int v){ (void)v; bt_open(); }
@@ -1349,8 +1395,10 @@ static void page_build(int slot, lv_obj_t *root, const char *page){
             if(rr){
                 rr->lbl = lbl; rr->vl = vl;
                 rr->tm = lv_timer_create(rescan_row_tick, 400, rr);
-                lv_obj_add_event_cb(row, rescan_row_del_cb, LV_EVENT_DELETE, rr);
-                rescan_row_tick(rr->tm);
+                if(rr->tm){
+                    lv_obj_add_event_cb(row, rescan_row_del_cb, LV_EVENT_DELETE, rr);
+                    rescan_row_tick(rr->tm);
+                } else free(rr);
             }
         }
         theme_list_row(row);
