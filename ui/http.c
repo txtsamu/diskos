@@ -76,8 +76,9 @@ int http_get(const char *url, char *buf, size_t cap, size_t *got, int *over, int
     buf[s.got] = 0;
     if(got) *got = s.got;
     if(over) *over = s.over;
+    if(code < 200 || code >= 300) return -1;
     if(rc == CURLE_WRITE_ERROR && s.over) return 0;
-    if(rc != CURLE_OK || code < 200 || code >= 300) return -1;
+    if(rc != CURLE_OK) return -1;
     return 0;
 }
 
