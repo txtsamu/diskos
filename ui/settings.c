@@ -31,33 +31,8 @@
 #include "ota.h"
 #include "controls.h"
 #include "i18n.h"
+#include "command_spawn.h"
 #include "ui_round.h"
-
-#define RST_REAP_MAX 8
-static pid_t g_rst_reap[RST_REAP_MAX];
-static lv_timer_t *g_rst_reaper;
-static int rst_reap_sweep(void){
-    int left = 0;
-    for(int i = 0; i < RST_REAP_MAX; i++)
-        if(g_rst_reap[i] > 0){
-            pid_t w = waitpid(g_rst_reap[i], NULL, WNOHANG);
-            if(w == g_rst_reap[i] || (w < 0 && errno == ECHILD)) g_rst_reap[i] = 0; else left++;
-        }
-    return left;
-}
-static void rst_reaper_cb(lv_timer_t *t){ if(rst_reap_sweep() == 0){ lv_timer_delete(t); g_rst_reaper = NULL; } }
-static int rst_reap_free(void){ rst_reap_sweep(); int n = 0; for(int i = 0; i < RST_REAP_MAX; i++) if(g_rst_reap[i] <= 0) n++; return n; }
-static void kill_and_reap(pid_t p){
-    if(p <= 0) return;
-    kill(-p, SIGKILL); kill(p, SIGKILL);
-    for(int k = 0; k < 30; k++){
-        pid_t w = waitpid(p, NULL, WNOHANG);
-        if(w == p || (w < 0 && errno == ECHILD)) return;
-        usleep(10000);
-    }
-    for(int i = 0; i < RST_REAP_MAX; i++) if(g_rst_reap[i] <= 0){ g_rst_reap[i] = p; break; }
-    if(!g_rst_reaper) g_rst_reaper = lv_timer_create(rst_reaper_cb, 1000, NULL);
-}
 
 typedef enum { ST_TOGGLE, ST_SLIDER, ST_CYCLER, ST_READONLY, ST_ACTION, ST_CHOICE, ST_PAGE } st_type_t;
 
@@ -250,7 +225,7 @@ static int tz_install(const char *zone){
     size_t on = tz_read("/usr/data/localtime", obuf, sizeof obuf);
     if(tz_write(nbuf, n) != 0) return -1;
     char *a[] = { "hwclock", "-w", NULL };
-    if(ui_run_bounded(a, 4000) != 0){
+    if(command_run(a, 4000) != 0){
         if(on) tz_write(obuf, on);
         return -1;
     }
@@ -309,7 +284,7 @@ static int boot_default_name_range(unsigned long long *lo, unsigned long long *h
 static void apply_boot_default(int v){
     const char *flag = "/usr/data/boot_default_stock";
 
-    if(rst_reap_free() < 1){ ui_toast("Couldn't change boot UI"); return; }
+    if(command_reap_free() < 1){ ui_toast("Couldn't change boot UI"); return; }
 
     unsigned long long name_lo = 0, name_hi = 0;
     int have_name = boot_default_name_range(&name_lo, &name_hi);
@@ -351,7 +326,7 @@ static void apply_boot_default(int v){
             if(waitpid(p, &st, WNOHANG) == p){ ok = WIFEXITED(st) && WEXITSTATUS(st) == 0; p = -1; break; }
             usleep(100000);
         }
-        if(p > 0) kill_and_reap(p);
+        if(p > 0) command_abort(p);
     }
     if(!ok) ui_toast("Couldn't change boot UI");
 }

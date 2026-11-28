@@ -3,6 +3,7 @@
 #include "ota.h"
 #include "system.h"
 #include "config.h"
+#include "command_spawn.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -143,54 +144,6 @@ int ota_ver_cmp(const char *a, int a_v, const char *b, int b_v){
     if(ota_ver_parse(a, a_v, x) != 0 || ota_ver_parse(b, b_v, y) != 0) return -2;
     for(int i = 0; i < 3; i++) if(x[i] != y[i]) return x[i] < y[i] ? -1 : 1;
     return 0;
-}
-
-static long long ota_mono_ms(void){
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
-}
-static int run_capture(char *const argv[], int use_path, int merge_err, char *buf, size_t cap, size_t *got, int *capped, int timeout_ms){
-    int pfd[2];
-    *got = 0; *capped = 0;
-    if(pipe(pfd) != 0) return -1;
-    pid_t p = fork();
-    if(p < 0){ close(pfd[0]); close(pfd[1]); return -1; }
-    if(p == 0){
-        setpgid(0, 0);
-        int nul = open("/dev/null", O_RDWR);
-        if(nul >= 0) dup2(nul, 0);
-        dup2(pfd[1], 1);
-        if(merge_err) dup2(pfd[1], 2); else if(nul >= 0) dup2(nul, 2);
-        close(pfd[0]); close(pfd[1]);
-        if(use_path) execvp(argv[0], argv); else execv(argv[0], argv);
-        _exit(127);
-    }
-    close(pfd[1]);
-    long long deadline = timeout_ms > 0 ? ota_mono_ms() + timeout_ms : 0;
-    int timed_out = 0;
-    while(*got < cap){
-        if(deadline > 0){
-            long long left = deadline - ota_mono_ms();
-            if(left <= 0){ timed_out = 1; break; }
-            struct pollfd pf = { pfd[0], POLLIN, 0 };
-            int pr = poll(&pf, 1, left > 1000 ? 1000 : (int)left);
-            if(pr < 0 && errno == EINTR) continue;
-            if(pr == 0) continue;
-            if(pr < 0) break;
-        }
-        ssize_t r = read(pfd[0], buf + *got, cap - *got);
-        if(r < 0 && errno == EINTR) continue;
-        if(r <= 0) break;
-        *got += (size_t)r;
-    }
-    if(*got >= cap){ *capped = 1; killpg(p, SIGKILL); kill(p, SIGKILL); }
-    else if(timed_out){ killpg(p, SIGKILL); kill(p, SIGKILL); }
-    close(pfd[0]);
-    int st = 0, waited = 0;
-    while(!waited){ if(waitpid(p, &st, 0) >= 0) waited = 1; else if(errno != EINTR) break; }
-    buf[*got < cap ? *got : cap - 1] = 0;
-    return (!timed_out && waited && WIFEXITED(st)) ? WEXITSTATUS(st) : -1;
 }
 
 int ota_fetch_release(const ota_paths_t *p, char *tag, size_t n, int *has_bundle){
@@ -505,7 +458,7 @@ int ota_stage(const ota_paths_t *p, const char *running, const char *tag, ota_pr
     char ui[80], out[512]; size_t got; int capped;
     snprintf(ui, sizeof ui, "%s/mq_ui", ipath);
     char *vargv[] = { "/bin/sh", (char *)p->verifier, (char *)p->rootpub, kep, uep, ipath, ui, NULL };
-    int vrc = run_capture(vargv, 0, 1, out, sizeof out, &got, &capped, 0);
+    int vrc = command_capture(vargv, out, sizeof out, &got, &capped, 0, 1);
     if(vrc != 0 || capped) return fin(ufd, ifd, (vrc == 1 && !capped) ? reject_class(out) : OTA_E_BAD);
     char ver[40], ep[16];
     if(strncmp(out, "OK ", 3) != 0 || tok(out, "version", ver, sizeof ver) != 0 || tok(out, "epoch", ep, sizeof ep) != 0 || !all_digits(ep, 18)) return fin(ufd, ifd, OTA_E_BAD);

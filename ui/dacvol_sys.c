@@ -42,47 +42,16 @@ static struct {
     int want_set, set_raw, inflight, failed;
 } W = { .mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER };
 
-static long long mono_ms(void){ struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000; }
-
-static int capture(char *const argv[], char *buf, size_t cap, int timeout_ms){
-    int fds[2];
-    if(pipe2(fds, O_CLOEXEC) != 0) return -1;
-    pid_t pid;
-    if(command_spawn_io(&pid, argv, fds[1], -1) != 0){ close(fds[0]); close(fds[1]); return -1; }
-    close(fds[1]);
-    size_t n = 0;
-    long long deadline = mono_ms() + timeout_ms;
-    int timed_out = 0;
-    for(;;){
-        long long left = deadline - mono_ms();
-        if(left <= 0){ timed_out = 1; break; }
-        struct pollfd p = { .fd = fds[0], .events = POLLIN };
-        int r = poll(&p, 1, (int)left);
-        if(r < 0 && errno == EINTR) continue;
-        if(r <= 0){ timed_out = 1; break; }
-        ssize_t k = read(fds[0], buf + n, cap - 1 - n);
-        if(k < 0 && errno == EINTR) continue;
-        if(k <= 0) break;
-        n += (size_t)k;
-        if(n >= cap - 1) break;
-    }
-    close(fds[0]);
-    buf[n] = 0;
-    int status = 0;
-    if(timed_out){ kill(-pid, SIGKILL); kill(pid, SIGKILL); }
-    while(waitpid(pid, &status, 0) < 0 && errno == EINTR){}
-    if(timed_out) return -1;
-    return WIFEXITED(status) && WEXITSTATUS(status) == 0 ? (int)n : -1;
-}
-
 static void run_probe(int card){
     char c[16], buf[PROBE_BUF];
     snprintf(c, sizeof c, "%d", card);
     char *argv[] = { (char *)DACVOL_AMIXER, "-c", c, "contents", NULL };
     dacvol_ctl_t ctl;
-    int n = capture(argv, buf, sizeof buf, PROBE_TIMEOUT_MS);
+    size_t len = 0;
+    int truncated = 0;
+    int rc = command_capture(argv, buf, sizeof buf, &len, &truncated, PROBE_TIMEOUT_MS, 0);
     int state;
-    if(n < 0) state = DACVOL_PROBE_ERROR;
+    if(rc != 0) state = DACVOL_PROBE_ERROR;
     else if(dacvol_parse_contents(buf, &ctl) != 0) state = DACVOL_PROBE_NOCTL;
     else state = DACVOL_PROBE_OK;
     pthread_mutex_lock(&W.mu);

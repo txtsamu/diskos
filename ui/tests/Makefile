@@ -255,6 +255,11 @@ playlistdb_test_OBJS := sqlite3_host.o
 playlistdb_test_FLAGS := -pthread
 playlistdb_test_PRE := mkdir -p $(TMP)/playlistdb_test
 
+TESTS += command_spawn_test
+command_spawn_test_SRCS := ../command_spawn.c command_spawn_test.c
+command_spawn_test_DEPS := ../command_spawn.h
+command_spawn_test_FLAGS := -pthread
+
 TESTS := $(sort $(TESTS))
 
 sqlite3_host.o: ../sqlite3.c ../sqlite3.h

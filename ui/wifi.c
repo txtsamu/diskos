@@ -10,6 +10,7 @@
 #include "ipc.h"
 #include "radio.h"
 #include "sysconfig.h"
+#include "command_spawn.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -53,12 +54,16 @@ static void scan_stop(void){
 
 static char *run_cap_all(const char *cmd, size_t max){
     char *b = malloc(max); if(!b) return NULL;
-    ui_run_cap_bounded(cmd, b, (int)max, 2000);
+    command_capture_shell(cmd, b, max, NULL, NULL, 2000);
     return b;
 }
-static int run_cap(const char *cmd, char *out, int cap){
-    return ui_run_cap_bounded(cmd, out, cap, 1000);
+static int shell_cap(const char *cmd, char *out, int cap, int timeout_ms){
+    size_t len = 0;
+    int truncated = 0;
+    command_capture_shell(cmd, out, (size_t)cap, &len, &truncated, timeout_ms);
+    return (int)len;
 }
+static int run_cap(const char *cmd, char *out, int cap){ return shell_cap(cmd, out, cap, 1000); }
 
 static int wifi_dhcp_absent(void);
 
@@ -79,7 +84,7 @@ static int wifi_shell(const char *cmd){
     }
     char bounded[1024], out[64];
     snprintf(bounded, sizeof bounded, "%s; printf '\nRC=%%d\n' \"$?\"", cmd);
-    ui_run_cap_bounded(bounded, out, sizeof out, 2000);
+    command_capture_shell(bounded, out, sizeof out, NULL, NULL, 2000);
     return strstr(out, "\nRC=0\n") ? 0 : -1;
 }
 #define system wifi_shell
@@ -178,7 +183,7 @@ static int wifi_sanitize_savenets(void){
 
 void wifi_init_intent(void){
     if(cfg_get_int("wifi_on", -1) >= 0) return;
-    int on = sysconfig_get_via(ui_run_cap_bounded, SC_WIFI_STATUS, 1000);
+    int on = sysconfig_get_via(shell_cap, SC_WIFI_STATUS, 1000);
     if(on >= 0) cfg_set_int("wifi_on", on);
 }
 
@@ -199,7 +204,7 @@ static int wifi_reco_decide(int db_wifi, int db_bt, int eff_wifi, int eff_bt, in
 static int read_saved_radios(int *wifi, int *bt){
     static const sc_col_t cols[2] = { SC_WIFI_STATUS, SC_BT_STATUS };
     int v[2];
-    if(sysconfig_get_many_via(ui_run_cap_bounded, cols, 2, v, RECO_PROBE_MS) != 2) return 0;
+    if(sysconfig_get_many_via(shell_cap, cols, 2, v, RECO_PROBE_MS) != 2) return 0;
     *wifi = v[0]; *bt = v[1];
     return 1;
 }
@@ -221,7 +226,7 @@ static int wifi_rfkill_blocked(void){
 }
 static int wifi_effective(void){
     char buf[64] = {0};
-    int rc = ui_run_cap_bounded("pidof wpa_supplicant 2>/dev/null; echo done", buf, sizeof buf, RECO_PROBE_MS);
+    int rc = shell_cap("pidof wpa_supplicant 2>/dev/null; echo done", buf, sizeof buf, RECO_PROBE_MS);
     if(rc <= 0 || !strstr(buf, "done")) return -1;
     int daemon = (buf[0] >= '0' && buf[0] <= '9');
     int blocked = wifi_rfkill_blocked();

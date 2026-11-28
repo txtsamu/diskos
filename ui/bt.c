@@ -43,86 +43,19 @@ static void scan_stop(void){
     if(g_scan_icon){ lv_anim_delete(g_scan_icon, spin_anim_cb); g_scan_icon = NULL; }
 }
 
-static int run_cap(const char *cmd, char *out, int cap){
-    out[0] = 0;
-    FILE *p = popen(cmd, "r");
-    if(!p){ fprintf(stderr,"bt run_cap popen failed: %s (%s)\n", cmd, strerror(errno)); return 0; }
-    int n = fread(out, 1, cap-1, p);
-    if(n < 0) n = 0;
-    out[n] = 0;
-    pclose(p);
-    return n;
-}
-
-#define BT_STUCK_MAX 8
-static pid_t g_bt_stuck[BT_STUCK_MAX];
-static pthread_mutex_t g_bt_stuck_mu = PTHREAD_MUTEX_INITIALIZER;
-
-static void bt_reap_stuck(void){
-    pthread_mutex_lock(&g_bt_stuck_mu);
-    for(int i = 0; i < BT_STUCK_MAX; i++)
-        if(g_bt_stuck[i] > 0 && waitpid(g_bt_stuck[i], NULL, WNOHANG) != 0) g_bt_stuck[i] = 0;
-    pthread_mutex_unlock(&g_bt_stuck_mu);
-}
-
 static int run_cap_bounded(const char *cmd, char *out, int cap, int timeout_ms){
-    out[0] = 0;
-    if(cap < 1) return 0;
-    bt_reap_stuck();
-    int slot = -1;
-    pthread_mutex_lock(&g_bt_stuck_mu);
-    for(int i = 0; i < BT_STUCK_MAX; i++) if(g_bt_stuck[i] == 0){ g_bt_stuck[i] = -2; slot = i; break; }
-    pthread_mutex_unlock(&g_bt_stuck_mu);
-    if(slot < 0) return 0;
-    int fds[2];
-    if(pipe(fds) != 0){
-        pthread_mutex_lock(&g_bt_stuck_mu); g_bt_stuck[slot] = 0; pthread_mutex_unlock(&g_bt_stuck_mu);
-        return 0;
-    }
-    pid_t pid = fork();
-    if(pid < 0){
-        close(fds[0]); close(fds[1]);
-        pthread_mutex_lock(&g_bt_stuck_mu); g_bt_stuck[slot] = 0; pthread_mutex_unlock(&g_bt_stuck_mu);
-        return 0;
-    }
-    if(pid == 0){
-        close(fds[0]);
-        dup2(fds[1], 1);
-        close(fds[1]);
-        if(setpgid(0, 0) != 0 && getpgrp() != getpid()) _exit(126);
-        execl("/bin/sh", "sh", "-c", cmd, (char*)NULL);
-        _exit(127);
-    }
-    setpgid(pid, pid);
-    close(fds[1]);
-    int n = 0;
-    uint32_t start = lv_tick_get();
-    for(;;){
-        int left = timeout_ms - (int)lv_tick_elaps(start);
-        if(left <= 0) break;
-        struct pollfd pf = { fds[0], POLLIN, 0 };
-        int pr = poll(&pf, 1, left);
-        if(pr <= 0) break;
-        int r = read(fds[0], out + n, cap - 1 - n);
-        if(r <= 0) break;
-        n += r;
-        if(n >= cap - 1) break;
-    }
-    out[n] = 0;
-    close(fds[0]);
-    kill(-pid, SIGKILL);
-    kill(pid, SIGKILL);
-    for(int i = 0; i < 20; i++){
-        if(waitpid(pid, NULL, WNOHANG) != 0){
-            pthread_mutex_lock(&g_bt_stuck_mu); g_bt_stuck[slot] = 0; pthread_mutex_unlock(&g_bt_stuck_mu);
-            return n;
-        }
-        usleep(5000);
-    }
-    pthread_mutex_lock(&g_bt_stuck_mu); g_bt_stuck[slot] = pid; pthread_mutex_unlock(&g_bt_stuck_mu);
-    return n;
+    size_t len = 0;
+    int truncated = 0;
+    command_capture_shell(cmd, out, (size_t)cap, &len, &truncated, timeout_ms);
+    return (int)len;
 }
-int ui_run_cap_bounded(const char *cmd, char *out, int cap, int timeout_ms){ return run_cap_bounded(cmd, out, cap, timeout_ms); }
+static int run_cap(const char *cmd, char *out, int cap){
+    size_t len = 0;
+    int truncated = 0;
+    if(command_capture_shell(cmd, out, (size_t)cap, &len, &truncated, 0) < 0 && len == 0)
+        fprintf(stderr, "bt run_cap failed: %s\n", cmd);
+    return (int)len;
+}
 
 static void list_msg(const char *m){
     if(!g_list) return;
@@ -239,29 +172,10 @@ static int bt_codec_query_cmd(const char *mac, char *out, int cap){
     return (r > 0 && r < cap) ? 0 : -1;
 }
 static int bt_probe_run(const char *cmd, char *out, int cap, int timeout_ms){
-    out[0] = 0;
-    int fds[2];
-    if(pipe2(fds, O_CLOEXEC) != 0) return 0;
-    pid_t pid;
-    char *argv[] = { "/bin/sh", "-c", (char *)cmd, NULL };
-    if(command_spawn_io(&pid, argv, fds[1], -1) != 0){ close(fds[0]); close(fds[1]); return 0; }
-    close(fds[1]);
-    int n = 0, left = timeout_ms;
-    while(left > 0 && n < cap - 1){
-        struct pollfd pf = { fds[0], POLLIN, 0 };
-        struct timespec t0, t1; clock_gettime(CLOCK_MONOTONIC, &t0);
-        if(poll(&pf, 1, left) <= 0) break;
-        int r = read(fds[0], out + n, cap - 1 - n);
-        if(r <= 0) break;
-        n += r;
-        clock_gettime(CLOCK_MONOTONIC, &t1);
-        left -= (int)((t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000);
-    }
-    out[n] = 0;
-    close(fds[0]);
-    kill(-pid, SIGKILL); kill(pid, SIGKILL);
-    waitpid(pid, NULL, 0);
-    return n;
+    size_t len = 0;
+    int truncated = 0;
+    command_capture_shell(cmd, out, (size_t)cap, &len, &truncated, timeout_ms);
+    return (int)len;
 }
 static struct { char mac[18]; int state; int pcm, known; unsigned avail;
                 int choice, misses, armed, applied; unsigned gen; } g_cq;
