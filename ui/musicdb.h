@@ -77,7 +77,6 @@ typedef struct {
 int mdb_player_list_count(void);
 int mdb_upnext(int shuffle, int cur_pos_id, const char *cur_path, mdb_qrow_t *out, int cap, int *more);
 int mdb_queue_row_valid(int base_id, int ord, const char *path);
-int  ui_play_plan(mdb_plan_t *plan, int song_id);
 void mdb_set_artist_mode(int album_artist);
 int  mdb_artist_mode(void);
 int  mdb_artist_missing(const char *key);
