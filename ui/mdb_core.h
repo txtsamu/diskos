@@ -34,6 +34,7 @@ void     mdb_core_db_w_unlock(void);
 sqlite3 *mdb_core_qdb(void);
 
 int  mdb_core_table_has_col(sqlite3 *d, const char *table, const char *col);
+int  mdb_core_ensure_indexes(sqlite3 *d);
 int  mdb_core_sp_begin(sqlite3 *d, const char *name, int *owns);
 int  mdb_core_sp_commit(sqlite3 *d, const char *name, int owns);
 void mdb_core_sp_abort(sqlite3 *d, const char *name, int owns);
