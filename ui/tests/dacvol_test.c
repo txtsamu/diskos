@@ -534,6 +534,26 @@ static void test_recover_after_unclean_exit(void){
     puts("ok an unclean exit is repaired, a restart on USB keeps the original previous volume");
 }
 
+static void test_recover_gives_up_and_a_user_action_retries(void){
+    reset();
+    cfg_set_int("dacvol_prev", 64);
+    g_player_rc = -1;
+    run(12000);
+    assert(log_has("gave up repairing"));
+    int tries = count_ops(OP_PLAYER);
+    assert(tries >= 4 && tries <= 6);
+    run(5000);
+    assert(count_ops(OP_PLAYER) == tries);
+    assert(cfg_get_int("dacvol_prev", -9) == 64);
+    assert(dacvol_set_user(50) == 0);
+    run(1100);
+    assert(count_ops(OP_PLAYER) > tries);
+    g_player_rc = 0;
+    run(1100);
+    assert(cfg_get_int("dacvol_prev", -9) == -1 && last_op(OP_PLAYER) == 64 && log_has("repaired"));
+    puts("ok the recovery gives up after bounded backoff and a user action retries it");
+}
+
 static void test_fallbacks(void){
     reset();
     g_probe = DACVOL_PROBE_NOCTL;
@@ -682,6 +702,7 @@ int main(void){
     test_leave_when_card_is_gone();
     test_leave_retry_and_giveup();
     test_recover_after_unclean_exit();
+    test_recover_gives_up_and_a_user_action_retries();
     test_fallbacks();
     test_mixer_failure_while_active();
     test_user_set_during_entry();

@@ -21,7 +21,7 @@
 #define FB_MAXPATH     1024
 #define FB_NAMELEN     256
 #define FB_MAX_ENTRIES 4000
-#define FB_ISO_MAX     64
+#define FB_ISO_BATCH   8
 
 #define FB_K_AUDIO 0
 #define FB_K_ISO   1
@@ -105,8 +105,8 @@ static void fb_iso_flush(fb_result_t *res, char (*paths)[FB_MAXPATH], int *npath
     int n = *npaths;
     *npaths = 0;
     if(n <= 0) return;
-    unsigned char present[FB_ISO_MAX];
-    const char *list[FB_ISO_MAX];
+    unsigned char present[FB_ISO_BATCH];
+    const char *list[FB_ISO_BATCH];
     memset(present, 0, (size_t)n);
     for(int i = 0; i < n; i++) list[i] = paths[i];
     mdb_subtrack_present(list, n, present, 1);
@@ -126,7 +126,7 @@ static void fb_scan_leased(const char *dir, fb_result_t *res){
         }
         return;
     }
-    char (*iso)[FB_MAXPATH] = malloc((size_t)FB_ISO_MAX * sizeof *iso);
+    char iso[FB_ISO_BATCH][FB_MAXPATH];
     int niso = 0;
     struct dirent *e;
     for(int pass = 0; pass < 2; pass++){
@@ -156,14 +156,9 @@ static void fb_scan_leased(const char *dir, fb_result_t *res){
                     char ip[FB_MAXPATH];
                     int pn = snprintf(ip, sizeof ip, "%s/%s", dir, nm);
                     if(pn <= 0 || pn >= (int)sizeof ip) continue;
-                    if(!iso){
-                        if(mdb_subtrack_count(ip, 1) <= 0) continue;
-                        kind = FB_K_ISO;
-                    } else {
-                        if(niso == FB_ISO_MAX) fb_iso_flush(res, iso, &niso);
-                        snprintf(iso[niso++], FB_MAXPATH, "%s", ip);
-                        continue;
-                    }
+                    if(niso == FB_ISO_BATCH) fb_iso_flush(res, iso, &niso);
+                    snprintf(iso[niso++], FB_MAXPATH, "%s", ip);
+                    continue;
                 } else continue;
             }
             if(!fb_append(res, nm, is_dir, kind)) break;
@@ -171,7 +166,6 @@ static void fb_scan_leased(const char *dir, fb_result_t *res){
         if(pass == 0) rewinddir(d);
     }
     if(fb_current(res->gen)) fb_iso_flush(res, iso, &niso);
-    free(iso);
     closedir(d);
     res->opened = 1;
     if(res->nent == 0 && fb_current(res->gen)){

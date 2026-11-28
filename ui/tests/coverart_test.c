@@ -30,7 +30,7 @@ static int g_exit;
 static int g_static, g_net_have_ret = 0;
 static char g_net_path[256];
 static int g_fresh;
-static int g_cache_has, g_cache_get_rc = -1, g_cache_key_rc, g_lookup_rc;
+static int g_cache_has, g_cache_get_rc = -1, g_cache_key_rc, g_lookup_rc, g_cache_after_put;
 static char g_fp[24] = "fp0";
 static struct { char track[256]; int rgb; char key[24]; } g_acc[8];
 static char g_put_track[256], g_put_key[24];
@@ -87,11 +87,15 @@ static unsigned fk_cancel_gen(void){ return 7; }
 static void fk_cancel(void){ pthread_mutex_lock(&gm); n_cancel++; pthread_mutex_unlock(&gm); }
 static int fk_cache_get(const char *track, const char *c, const char *t, const char *b){
     (void)track; n_cache_get++;
-    if(g_cache_get_rc != 0) return -1;
+    if(g_cache_get_rc != 0 && !(g_cache_after_put && n_put > 0)) return -1;
     syn_write_bmp_n(c, 148, g_kind); syn_write_bmp_n(t, 42, g_kind); syn_write_bmp_n(b, 360, g_kind);
     return 0;
 }
-static int fk_cache_key(const char *track, char *key, int cap){ (void)track; if(g_cache_key_rc) return -1; snprintf(key, (size_t)cap, "%s", g_fp); return 0; }
+static int fk_cache_key(const char *track, char *key, int cap){
+    if(g_cache_key_rc) return -1;
+    snprintf(key, (size_t)cap, "%s", strstr(track, "/diff") ? "fpB" : g_fp);
+    return 0;
+}
 static void fk_put_if(const char *track, const char *key, const char *c, const char *t, const char *b){
     (void)c; (void)t; (void)b;
     snprintf(g_put_track, sizeof g_put_track, "%s", track); snprintf(g_put_key, sizeof g_put_key, "%s", key); n_put++;
@@ -146,6 +150,7 @@ static void reset(void){
     pthread_mutex_unlock(&gm);
     g_last_canc = -1; g_exit = 0; g_static = 0; g_net_have_ret = 0; g_fresh = 0; g_cache_has = 0; g_cache_get_rc = -1;
     g_cache_key_rc = 0; g_lookup_rc = 0; g_kind = 3; g_stored_accent = 0; g_temp = 300; g_charging = 0; g_io = 1; g_idle = 1;
+    g_cache_after_put = 0;
     g_now = 1000; g_now_step = 0; g_next_n = 0; g_saver_rc = 0; g_saver_calls = 0; g_saver_size = 360 * 360 * 4; g_saver_extra = 0;
     g_net_path[0] = 0; g_ready_track[0] = 0; g_put_track[0] = 0; g_put_key[0] = 0; g_netreq_track[0] = 0;
     snprintf(g_fp, sizeof g_fp, "fp0");
@@ -535,6 +540,51 @@ static void test_prewarm_walk(void){
     coverart_job_t got; (void)wait_event("KL", 0, &got);
 }
 
+static void *prewarm_step_thread(void *arg){
+    (void)arg;
+    coverart_wait_t w;
+    coverart_prewarm_step(&w);
+    return NULL;
+}
+
+static void test_foreground_waits_for_the_same_prewarm(void){
+    reset();
+    coverart_prewarm_mode(1);
+    g_cache_has = 0; g_lookup_rc = 0; g_cache_get_rc = -1; g_cache_after_put = 1;
+    CHECK(coverart_prewarm_enqueue("/m/same.flac") == 1);
+    gate_arm();
+    pthread_t th;
+    CHECK(pthread_create(&th, NULL, prewarm_step_thread, NULL) == 0);
+    gate_wait_entered(1);
+    coverart_job_t j, got; mkjob(&j, "/m/same.flac", "KS", 0);
+    CHECK(coverart_request(&j) == 0);
+    usleep(20000);
+    CHECK(n_decode == 1);
+    gate_release();
+    pthread_join(th, NULL);
+    CHECK(wait_event("KS", 0, &got) == COVERART_SHOW);
+    CHECK(n_decode == 1);
+}
+
+static void test_foreground_decodes_past_a_different_prewarm(void){
+    reset();
+    coverart_prewarm_mode(1);
+    g_cache_has = 0; g_lookup_rc = 0; g_cache_get_rc = -1;
+    CHECK(coverart_prewarm_enqueue("/m/diff-a.flac") == 1);
+    gate_arm();
+    pthread_t th;
+    CHECK(pthread_create(&th, NULL, prewarm_step_thread, NULL) == 0);
+    gate_wait_entered(1);
+    coverart_job_t j, got; mkjob(&j, "/m/diff-b.flac", "KD", 0);
+    CHECK(coverart_request(&j) == 0);
+    gate_wait_entered(2);
+    CHECK(n_decode == 2);
+    gate_release();
+    pthread_join(th, NULL);
+    CHECK(wait_event("KD", 0, &got) == COVERART_SHOW);
+    CHECK(!strcmp(got.track, "/m/diff-b.flac"));
+}
+
 static void test_prewarm_queue(void){
     coverart_wait_t w;
     reset();
@@ -632,6 +682,8 @@ int main(void){
     test_online_retry();
     test_prewarm_gating();
     test_prewarm_walk();
+    test_foreground_waits_for_the_same_prewarm();
+    test_foreground_decodes_past_a_different_prewarm();
     test_prewarm_queue();
     test_sharp();
     if(g_fail){ fprintf(stderr, "FAIL (%d failures)\n", g_fail); return 1; }

@@ -43,11 +43,19 @@ static pthread_cond_t  g_decode_cv = PTHREAD_COND_INITIALIZER;
 static int      g_fg_decoding;
 static int      g_pw_decoding;
 static unsigned g_pw_token;
+static char     g_pw_key[24];
+static int      g_pw_key_ok;
 
-static void decode_enter_foreground(void)
+static int decode_same_key(const char *key)
+{
+    return key && key[0] && g_pw_key_ok && !strcmp(key, g_pw_key);
+}
+
+static void decode_enter_foreground(const char *key)
 {
     pthread_mutex_lock(&g_decode_mu);
-    while(g_fg_decoding) pthread_cond_wait(&g_decode_cv, &g_decode_mu);
+    while(g_fg_decoding || (g_pw_decoding && decode_same_key(key)))
+        pthread_cond_wait(&g_decode_cv, &g_decode_mu);
     if(g_pw_decoding) g_pw_token++;
     g_fg_decoding = 1;
     pthread_mutex_unlock(&g_decode_mu);
@@ -61,11 +69,14 @@ static void decode_leave_foreground(void)
     pthread_mutex_unlock(&g_decode_mu);
 }
 
-static unsigned decode_enter_prewarm(void)
+static unsigned decode_enter_prewarm(const char *key)
 {
     pthread_mutex_lock(&g_decode_mu);
     if(g_fg_decoding || g_pw_decoding){ pthread_mutex_unlock(&g_decode_mu); return 0; }
     g_pw_decoding = 1;
+    g_pw_key_ok = key && key[0] != 0;
+    if(g_pw_key_ok) snprintf(g_pw_key, sizeof g_pw_key, "%s", key);
+    else g_pw_key[0] = 0;
     unsigned tok = ++g_pw_token;
     if(tok == 0) tok = ++g_pw_token;
     pthread_mutex_unlock(&g_decode_mu);
@@ -135,7 +146,7 @@ static void *art_worker(void *arg)
         else if(!job.online_only && E.cache_get(job.track, job.out, job.tout, job.bout) == 0){ rc = 0;
                if(E.cache_key(job.track, fp0, sizeof fp0) != 0) fp0[0] = 0; }
         else { int have_fp = E.cache_key(job.track, fp0, sizeof fp0) == 0;
-               decode_enter_foreground();
+               decode_enter_foreground(!job.online_only && have_fp ? fp0 : NULL);
                if(!job.online_only && E.cache_get(job.track, job.out, job.tout, job.bout) == 0){
                    rc = 0;
                    if(!have_fp && E.cache_key(job.track, fp0, sizeof fp0) != 0) fp0[0] = 0;
@@ -445,7 +456,7 @@ static int decoder_busy(coverart_wait_t *w){
 
 static int prewarm_decode(const char *path, const char *key)
 {
-    unsigned token = decode_enter_prewarm();
+    unsigned token = decode_enter_prewarm(key);
     if(token == 0) return -3;
     if(E.cache_has(path)){
         decode_leave_prewarm();
@@ -544,7 +555,7 @@ static void *sharp_worker(void *arg)
         char out[64]; snprintf(out, sizeof out, COVERART_SHARP_OUT, gen);
         uint8_t *buf = NULL;
         int rc = -1;
-        decode_enter_foreground();
+        decode_enter_foreground(NULL);
         pthread_mutex_lock(&g_vmu);
         int superseded = g_vgen != gen;
         pthread_mutex_unlock(&g_vmu);

@@ -19,7 +19,8 @@
 #include <sys/prctl.h>
 extern char **environ;
 
-#define COMMAND_REAP_MAX 16
+#define COMMAND_REAP_MAX 32
+#define COMMAND_REAP_WAIT_MS 200
 
 static pid_t g_reap[COMMAND_REAP_MAX];
 static pthread_mutex_t g_reap_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -79,7 +80,8 @@ int command_spawn_lifetime(pid_t *pid, char *const argv[]){
         int fd = open("/dev/null", O_RDWR);
         if(fd >= 0){ dup2(fd, 0); dup2(fd, 1); dup2(fd, 2); if(fd > 2) close(fd); }
         for(int x = 3; x < 1024; x++) close(x);
-        execvp(argv[0], argv);
+        if(!strchr(argv[0], '/')) _exit(127);
+        execv(argv[0], argv);
         _exit(127);
     }
     setpgid(p, p);
@@ -134,8 +136,10 @@ void command_abort(pid_t pid){
     kill(-pid, SIGKILL);
     kill(pid, SIGKILL);
     if(reap_once(pid)) return;
-    if(command_reap_add(pid)) return;
-    for(int i = 0; i < 20; i++){
+    long long deadline = now_ms() + COMMAND_REAP_WAIT_MS;
+    for(;;){
+        if(command_reap_add(pid)) return;
+        if(now_ms() >= deadline) return;
         if(reap_once(pid)) return;
         usleep(10000);
     }

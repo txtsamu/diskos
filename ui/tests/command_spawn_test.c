@@ -120,6 +120,29 @@ static void abort_process_group(void){
     CHECK(kill(ch.pid, 0) == -1 && errno == ESRCH, "an aborted group leaves no zombie");
 }
 
+static void reap_table_capacity(void){
+    command_reap_sweep();
+    pid_t pids[24];
+    int n = 0;
+    char *a[] = { "/bin/sleep", "30", NULL };
+    for(; n < 24; n++){
+        pid_t pid = 0;
+        if(command_spawn(&pid, a) != 0) break;
+        if(!command_reap_add(pid)){ command_abort(pid); break; }
+        pids[n] = pid;
+    }
+    CHECK(n >= 20, "the shared reaper holds more than 16 entries");
+    for(int i = 0; i < n; i++) command_abort(pids[i]);
+    int gone = 0;
+    for(int i = 0; i < 400 && gone < n; i++){
+        command_reap_sweep();
+        gone = 0;
+        for(int j = 0; j < n; j++){ errno = 0; if(kill(pids[j], 0) == -1 && errno == ESRCH) gone++; }
+        if(gone < n) usleep(10000);
+    }
+    CHECK(gone == n, "every aborted child in the table is reaped");
+}
+
 static void reaper_collects(void){
     command_reap_sweep();
     CHECK(command_reap_free() >= 1, "the shared reaper has a free slot");
@@ -193,6 +216,17 @@ static void lifetime(void){
         if(!gone) usleep(10000);
     }
     CHECK(gone, "aborting a lifetime child leaves no process");
+
+    pid_t rel_pid = 0;
+    char *rel[] = { "wpa_cli", "-i", "wlan0", NULL };
+    CHECK(command_spawn_lifetime(&rel_pid, rel) == 0 && rel_pid > 0, "lifetime spawn starts a bare-name child");
+    int rel_status = 0, rel_reaped = 0;
+    for(int i = 0; i < 200; i++){
+        if(command_poll(rel_pid, &rel_status) == 1){ rel_reaped = 1; break; }
+        usleep(10000);
+    }
+    CHECK(rel_reaped && WIFEXITED(rel_status) && WEXITSTATUS(rel_status) == 127,
+          "a bare program name without a slash is rejected with 127");
 }
 
 int main(void){
@@ -201,6 +235,7 @@ int main(void){
     timeout_kills();
     abort_process_group();
     reaper_collects();
+    reap_table_capacity();
     fd_hygiene();
     lifetime();
     if(fails){ printf("FAIL (%d failures)\n", fails); return 1; }
