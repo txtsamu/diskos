@@ -162,7 +162,7 @@ radio_test_DEPS := ../radio.h
 
 TESTS += restart_test
 restart_test_SRCS := ../restart.c ../cardclose.c restart_test.c
-restart_test_DEPS := ../restart.h ../cardclose.h
+restart_test_DEPS := ../restart.h ../cardclose.h ../musicdb.h ../mdb_core.h ../playlistdb.h ../sqlite3.h
 
 TESTS += sdfs_test
 sdfs_test_SRCS := ../sdfs.c sdfs_test.c

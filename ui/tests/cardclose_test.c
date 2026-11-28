@@ -36,15 +36,16 @@ static const struct cardclose_ops ops_no_unmount = {
     .sync_kill = fake_sync_kill, .unmount = NULL, .now = fake_now,
 };
 
-static void reset(void){
+static void reset_with(const struct cardclose_ops *o){
     g_now = 1000;
     g_drained = 1;
     g_start_rc = 0;
     g_poll = 0;
+    assert(cardclose_begin(o) == 0);
     g_starts = g_polls = g_kills = g_unmounts = g_norder = 0;
     memset(g_order, 0, sizeof g_order);
-    assert(cardclose_begin(&ops) == 0);
 }
+static void reset(void){ reset_with(&ops); }
 static void run(int ms){ for(int t = 0; t < ms; t += 100){ g_now += 100; cardclose_tick(); } }
 
 static void incomplete_ops_are_refused(void){
@@ -71,8 +72,7 @@ static void unmount_follows_a_successful_sync(void){
 }
 
 static void missing_unmount_still_completes(void){
-    reset();
-    assert(cardclose_begin(&ops_no_unmount) == 0);
+    reset_with(&ops_no_unmount);
     g_poll = 1;
     assert(cardclose_tick() == CARD_CLOSE_SYNCING);
     assert(cardclose_tick() == CARD_CLOSE_DONE && g_unmounts == 0);
@@ -145,6 +145,28 @@ static void a_new_begin_reuses_the_transaction(void){
     assert(g_unmounts == 1);
 }
 
+static void begin_is_refused_while_a_machine_runs(void){
+    reset();
+    assert(cardclose_begin(&ops) == CARDCLOSE_BUSY);
+    assert(cardclose_tick() == CARD_CLOSE_SYNCING);
+    assert(cardclose_begin(&ops) == CARDCLOSE_BUSY);
+    assert(g_starts == 1 && g_polls == 0 && g_kills == 0);
+    cardclose_abort();
+    assert(g_kills == 1);
+    assert(cardclose_tick() == CARD_CLOSE_OFF);
+}
+
+static void a_new_begin_kills_a_leftover_child(void){
+    reset();
+    assert(cardclose_tick() == CARD_CLOSE_SYNCING);
+    g_poll = -1;
+    assert(cardclose_tick() == CARD_CLOSE_SYNC_FAILED);
+    assert(g_kills == 0);
+    assert(cardclose_begin(&ops) == 0);
+    assert(g_kills == 1);
+    cardclose_abort();
+}
+
 int main(void){
     incomplete_ops_are_refused();
     unmount_follows_a_successful_sync();
@@ -155,6 +177,8 @@ int main(void){
     spawn_failure_fails_without_a_child();
     abort_kills_a_syncing_child();
     a_new_begin_reuses_the_transaction();
+    begin_is_refused_while_a_machine_runs();
+    a_new_begin_kills_a_leftover_child();
     puts("cardclose_test: ok");
     return 0;
 }
