@@ -164,6 +164,7 @@ int  mdb_split_artists(const char *raw, char toks[][MDB_STR], int cap);
 int  mdb_song_accent(const char *path);
 int  mdb_set_song_accent(const char *path, int rgb, const char *cover_key);
 int  mdb_song_accent_fresh(const char *path, const char *cover_key);
+void mdb_checkpoint(void);
 int  mdb_prewarm_next(int after_id, int *id, char *path, int cap);
 
 int  mdb_set_peq(int style_preset, double master_gain, const char *params_json);

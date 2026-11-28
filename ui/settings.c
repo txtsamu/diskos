@@ -375,6 +375,7 @@ static void restart_go(void){
     restart_poll_start();
 }
 void settings_restart_now(void){
+    mdb_checkpoint();
     if(restart_begin(RESTART_UI) != 0) return;
     restart_poll_start();
 }

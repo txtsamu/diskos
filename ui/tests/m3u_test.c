@@ -73,6 +73,19 @@ static void test_index(void){
     m3u_sfx_free(&ix);
 }
 
+static void test_wal(void){
+    sqlite3 *c = NULL;
+    sqlite3_stmt *st = NULL;
+    if(sqlite3_open(MDB_TEST_DB, &c) != SQLITE_OK) exit(2);
+    const char *m = NULL;
+    if(sqlite3_prepare_v2(c, "PRAGMA journal_mode;", -1, &st, NULL) == SQLITE_OK){
+        if(sqlite3_step(st) == SQLITE_ROW) m = (const char *)sqlite3_column_text(st, 0);
+        sqlite3_finalize(st);
+    }
+    CHECK(m && !strcmp(m, "wal"), "journal mode is WAL");
+    sqlite3_close(c);
+}
+
 static void test_import(void){
     const char *path = MDB_TEST_DIR "/list.m3u";
     FILE *f = fopen(path, "w");
@@ -99,6 +112,7 @@ static void test_import(void){
 int main(void){
     setup();
     test_index();
+    test_wal();
     test_import();
     if(fails){ printf("m3u_test: %d FAILED\n", fails); return 1; }
     printf("m3u_test: ALL PASS\n");

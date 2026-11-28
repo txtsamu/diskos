@@ -64,6 +64,7 @@ static sqlite3 *db(void){
         sqlite3 *tmp = NULL;
         if(sqlite3_open_v2(DB_PATH, &tmp, SQLITE_OPEN_READWRITE|SQLITE_OPEN_FULLMUTEX, NULL) == SQLITE_OK){
             sqlite3_busy_timeout(tmp, 1000);
+            sqlite3_exec(tmp, "PRAGMA journal_mode=WAL;", 0, 0, 0);
             if(!table_has_col(tmp, "SONG", "ACCENT"))
                 sqlite3_exec(tmp, "ALTER TABLE SONG ADD COLUMN ACCENT INTEGER DEFAULT 0;", 0, 0, 0);
             if(!table_has_col(tmp, "SONG", "ACCENT_KEY"))
@@ -192,6 +193,10 @@ int mdb_song_accent_fresh(const char *path, const char *cover_key){
     }
     pthread_mutex_unlock(&g_db_w_mu);
     return fresh;
+}
+void mdb_checkpoint(void){
+    sqlite3 *d = db(); if(!d) return;
+    sqlite3_exec(d, "PRAGMA wal_checkpoint(PASSIVE);", 0, 0, 0);
 }
 int mdb_prewarm_next(int after_id, int *id, char *path, int cap){
     sqlite3 *d = db_ro(); if(!d) return 0;

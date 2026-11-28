@@ -150,6 +150,7 @@ pw_phase_t power_shutdown_tick(void){
 #include "sdio.h"
 #include "card.h"
 #include "scanner.h"
+#include "musicdb.h"
 #include <stdlib.h>
 #include <unistd.h>
 #include <signal.h>
@@ -241,6 +242,7 @@ static int  real_unmount(void *c){ (void)c; return card_unmount(); }
 int power_shutdown_request(void){
     if(!power_supported()){ ui_toast("Not available on this firmware"); return -1; }
     if(power_shutdown_phase() == PW_PROTECTED){ ui_toast("Shutdown didn't complete - restart the Disc to use the card"); return -1; }
+    mdb_checkpoint();
     ui_timekeep_save_now();
     power_ops_t o = { real_quiesce_begin, real_drained, real_quiesce_end, real_sync_start, real_sync_poll, real_sync_kill,
                       real_send, real_now, real_toast, real_unmount, NULL };

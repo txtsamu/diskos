@@ -1700,6 +1700,7 @@ static void *scan_thread(void *arg){
     }
     if(sqlite3_open_v2(DB_PATH,&g_db,SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE|SQLITE_OPEN_FULLMUTEX,NULL)==SQLITE_OK){
         sqlite3_busy_handler(g_db, scan_busy, NULL);
+        sqlite3_exec(g_db, "PRAGMA journal_mode=WAL;", 0, 0, 0);
         sqlite3_exec(g_db, "PRAGMA case_sensitive_like=ON;", 0, 0, 0);
         int schema_txn = (sqlite3_exec(g_db,"BEGIN IMMEDIATE;",0,0,0)==SQLITE_OK);
         if(!schema_txn) g_scan_err = 1;

@@ -62,6 +62,8 @@ static void test_good_read(void){
     sqlite3 *c = open_other();
     sql_exec(c, "CREATE TABLE SONG (ID INTEGER PRIMARY KEY, PATH TEXT);");
     sql_exec(c, "CREATE TABLE PEQ (STYLE_NAME TEXT, MASTER_GAIN REAL, PARAMS_JSON TEXT, STYLE_PRESET INTEGER);");
+    sql_exec(c, "CREATE TABLE CUSTOM_PLAYLIST (PLAYLIST_ID INTEGER);");
+    sql_exec(c, "CREATE TABLE CUSTOM_PLAYLIST_INDEX (LIST_ID INTEGER PRIMARY KEY, LIST_NAME TEXT);");
     char sql[2048];
     snprintf(sql, sizeof sql, "INSERT INTO PEQ VALUES ('USER1', 2, '%s', 11);", GRAPHIC);
     sql_exec(c, sql);
@@ -86,12 +88,12 @@ static void test_good_read(void){
 
 static void test_locked_db(void){
     sqlite3 *c = open_other();
-    sql_exec(c, "BEGIN EXCLUSIVE;");
-    CHECK(mdb_ui_read_begin() == 0, "begin fails while the database is locked");
+    sql_exec(c, "BEGIN IMMEDIATE; UPDATE SONG SET PATH=PATH WHERE ID=(SELECT MIN(ID) FROM SONG);");
+    CHECK(mdb_ui_read_begin() == 0, "begin fails while a writer holds the database");
     CHECK(sqlite3_get_autocommit(g_db) == 1, "failed begin leaves no open transaction");
     sql_exec(c, "ROLLBACK;");
     sqlite3_close(c);
-    CHECK(mdb_ui_read_begin() == 1, "begin succeeds again once the lock clears");
+    CHECK(mdb_ui_read_begin() == 1, "begin succeeds again once the writer clears");
     mdb_ui_read_end();
 }
 
