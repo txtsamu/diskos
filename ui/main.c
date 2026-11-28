@@ -22,6 +22,7 @@
 #include <glob.h>
 #include <linux/input.h>
 #include <net/if.h>
+#include <arpa/inet.h>
 #include "command_spawn.h"
 #include "lvgl/lvgl.h"
 #include "lvgl/src/core/lv_refr_private.h"
@@ -73,6 +74,8 @@
 #include "playerset.h"
 #include "vbus.h"
 #include "bootlog.h"
+#include "wifisup.h"
+#include "wifi.h"
 
 void mclock_sync(int backlight_on);
 void ui_np_title_scroll(int visible);
@@ -407,6 +410,94 @@ static const struct restart_env g_restart_env = {
     .stop_readers = env_stop_readers, .save_clock = env_save_clock,
     .spawn = env_restart_spawn, .wait = env_restart_wait, .kill = env_restart_kill,
     .reboot = env_reboot_device, .unmount_card = card_unmount, .toast = ui_toast,
+};
+static int wifisup_env_capture(const char *cmd, char *out, size_t cap, int timeout_ms){
+    size_t n = 0;
+    command_capture_shell(cmd, out, cap, &n, NULL, timeout_ms);
+    return (int)n;
+}
+static int wifisup_env_syscap(const char *cmd, char *out, int cap, int timeout_ms){
+    return wifisup_env_capture(cmd, out, (size_t)cap, timeout_ms);
+}
+static int wifisup_env_saved_wifi(int timeout_ms){
+    return sysconfig_get_via(wifisup_env_syscap, SC_WIFI_STATUS, timeout_ms);
+}
+static int wifisup_env_saved_radios(int *wifi, int *bt, int timeout_ms){
+    static const sc_col_t cols[2] = { SC_WIFI_STATUS, SC_BT_STATUS };
+    int v[2];
+    if(sysconfig_get_many_via(wifisup_env_syscap, cols, 2, v, timeout_ms) != 2) return 0;
+    *wifi = v[0]; *bt = v[1];
+    return 1;
+}
+static pid_t g_wifi_up_pid;
+static int wifisup_env_radio_up(int absent){
+    if(g_wifi_up_pid > 0 && command_poll(g_wifi_up_pid, NULL) != 0) g_wifi_up_pid = 0;
+    if(absent < 0) return -1;
+    if(!absent){
+        char *argv[] = { "/bin/sh", "-c", "rfkill unblock wifi; ifconfig wlan0 up; "
+            "wpa_supplicant -B -i wlan0 -c /usr/data/wpa_supplicant.conf >/dev/null 2>&1", NULL };
+        return command_run(argv, 2000);
+    }
+    if(g_wifi_up_pid > 0) return -1;
+    char *argv[] = { "/bin/sh", "-c", ". /usr/bin/wifi_up.sh; wait", NULL };
+    if(command_spawn(&g_wifi_up_pid, argv) != 0){ g_wifi_up_pid = 0; return -1; }
+    return 0;
+}
+static int wifisup_env_radio_down(void){
+    char *argv[] = { "/bin/sh", "-c", "/usr/bin/wifi_down.sh >/dev/null 2>&1", NULL };
+    pid_t pid;
+    if(command_spawn(&pid, argv) != 0) return -1;
+    command_reap_add(pid);
+    return 0;
+}
+static int wifisup_env_run(const char *cmd){
+    char *argv[] = { "/bin/sh", "-c", (char *)cmd, NULL };
+    return command_run(argv, 2000);
+}
+static int wifisup_env_ipv4(void){
+    int fd = socket(AF_INET, SOCK_DGRAM, 0); if(fd < 0) return -1;
+    struct ifreq req; memset(&req, 0, sizeof req); strcpy(req.ifr_name, "wlan0");
+    int flags = ioctl(fd, SIOCGIFFLAGS, &req);
+    int up = flags == 0 && (req.ifr_flags & IFF_UP);
+    int rc = ioctl(fd, SIOCGIFADDR, &req), err = errno; close(fd);
+    if(!up) return -1;
+    if(rc < 0) return err == EADDRNOTAVAIL ? 0 : -1;
+    return ((struct sockaddr_in *)&req.ifr_addr)->sin_addr.s_addr != 0;
+}
+static pid_t wifisup_env_event_spawn(const char *path){
+    char cmd[512];
+    snprintf(cmd, sizeof cmd, "exec /usr/sbin/wpa_cli -i wlan0 -a '%s' >/dev/null 2>&1", path);
+    char *argv[] = { "/bin/sh", "-c", cmd, NULL };
+    pid_t pid;
+    return command_spawn(&pid, argv) == 0 ? pid : -1;
+}
+static int wifisup_env_event_poll(pid_t pid){ return command_poll(pid, NULL); }
+static void wifisup_env_event_abort(pid_t pid){ kill(pid, SIGTERM); }
+static uint32_t wifi_inactive_time(void){ return lv_display_get_inactive_time(NULL); }
+static void wifisup_env_cfg_set(const char *key, int value){ cfg_set_int(key, value); }
+static void wifisup_env_player_probe(const char *frame){ (void)ipc_send_probe(frame); }
+static int wifisup_env_screen_is(int kind){
+    if(kind == WIFISUP_SCREEN_WIFI) return screen_current() == SCR_WIFI;
+    if(kind == WIFISUP_SCREEN_WIFI_INFO) return screen_current() == SCR_WIFI_INFO;
+    return screen_current() != SCR_WIFI && screen_current() != SCR_WIFI_INFO;
+}
+static const struct wifisup_env g_wifisup_env = {
+    .now = lv_tick_get, .inactive_time = wifi_inactive_time,
+    .screen_id = screen_current, .screen_is = wifisup_env_screen_is,
+    .backlight_on = ui_screen_backlight_on,
+    .conn_active = wifi_ui_conn_active, .scan_active = wifi_ui_scan_active,
+    .current_ssid = wifi_ui_ssid,
+    .cfg_get = cfg_get_int, .cfg_set = wifisup_env_cfg_set,
+    .saved_wifi = wifisup_env_saved_wifi, .saved_radios = wifisup_env_saved_radios,
+    .player_generation = ipc_generation, .player_rx_frames = ipc_rx_frames,
+    .player_probe = wifisup_env_player_probe,
+    .bt_radio_on = bt_radio_on, .radio_boot_arbitration = fw_has_radio_boot_arbitration,
+    .capture = wifisup_env_capture, .run = wifisup_env_run,
+    .radio_up = wifisup_env_radio_up, .radio_down = wifisup_env_radio_down,
+    .ipv4 = wifisup_env_ipv4, .signal = kill,
+    .event_spawn = wifisup_env_event_spawn, .event_poll = wifisup_env_event_poll,
+    .event_abort = wifisup_env_event_abort,
+    .toast = ui_toast, .scan_fill = wifi_ui_scan_fill, .info_refresh = wifi_ui_info_refresh,
 };
 static void np_sink_view(const player_view_t *view, const player_evidence_t *ev, int playing){ (void)playing; ui_update(view, ev); }
 static void np_sink_home(const player_view_t *view, int playing){
@@ -1129,6 +1220,7 @@ int main(int argc, char **argv){
     usbdbg_set_env(&g_usbdbg_env);
     sd_set_env(&g_sd_env);
     card_set_env(&g_card_env);
+    wifisup_set_env(&g_wifisup_env);
     admit_set_env(&g_admit_env);
     booksess_set_env(&g_booksess_env);
     playreq_set_env(&g_playreq_env);
@@ -1151,7 +1243,7 @@ int main(int argc, char **argv){
     settings_apply_startup(!startup_deferred);
     if(boot_br == 0 && !startup_deferred && !fw_power_key_driveable())
         (void)ui_backlight_take_foreign(NULL, NULL);
-    wifi_init_intent();
+    wifisup_init_intent();
     if(access("/tmp/.diskos_radios_reset", F_OK) != 0){
         cfg_set_int("wifi_on", cfg_get_int(CFG_PDBG, 0) ? 1 : 0);
         cfg_set_int("bt_on", 0);
@@ -1302,7 +1394,7 @@ int main(int argc, char **argv){
         if(bootstate_take_change()) nowplay_invalidate();
         opus_title_tick();
         ipc_get_now(&st, &ev);
-        if(!splash_active()) wifi_supervise();
+        if(!splash_active()) wifisup_supervise();
         dacvol_tick();
         static int prev_dacvol_owned = 0;
         int dacvol_owned = dacvol_owns_volume();
