@@ -91,10 +91,15 @@ static int key_for(const char *artist, const char *what, int by_album, char *hex
     return 1;
 }
 static int file_ok(const char *p){ struct stat st; return stat(p, &st) == 0 && S_ISREG(st.st_mode) && st.st_size >= 64; }
+#define NA_MAX_AGE (100LL * 365 * 24 * 3600)
+static long long age_secs(time_t now, time_t t){
+    long long age = (long long)now - (long long)t;
+    return age < 0 ? NA_MAX_AGE : age;
+}
 static int recent_miss(const char *hex){
     char p[300]; struct stat st;
     snprintf(p, sizeof p, "%s/%s.none", NETART_DIR, hex);
-    return stat(p, &st) == 0 && time(NULL) - st.st_mtime < NETART_MISS_SECS;
+    return stat(p, &st) == 0 && age_secs(time(NULL), st.st_mtime) < NETART_MISS_SECS;
 }
 static int have_unlocked(const char *artist, const char *album, const char *title, char *out, int cap){
     char hex[33];
@@ -177,11 +182,9 @@ static void set_lowest_priority(void){
 #endif
 }
 static void make_dirs(void){ mkdir(NETART_SD_ROOT, 0755); mkdir(NETART_DIR, 0755); }
-typedef struct { time_t t; long long sz; char name[80]; } na_ent_t;
-static int ent_cmp(const void *a, const void *b){ time_t x = ((const na_ent_t *)a)->t, y = ((const na_ent_t *)b)->t; return (x > y) - (x < y); }
-static void prune_locked(void);
-static void prune(void){ pthread_mutex_lock(&g_file_mu); prune_locked(); pthread_mutex_unlock(&g_file_mu); }
-static void prune_locked(void){
+typedef struct { long long age, sz; int miss; char name[80]; } na_ent_t;
+static int ent_cmp(const void *a, const void *b){ long long x = ((const na_ent_t *)a)->age, y = ((const na_ent_t *)b)->age; return (x < y) - (x > y); }
+static void prune(void){
     DIR *d = opendir(NETART_DIR);
     if(!d) return;
     na_ent_t *v = NULL; int n = 0, cap = 0; long long total = 0; time_t now = time(NULL);
@@ -189,21 +192,24 @@ static void prune_locked(void){
     while((e = readdir(d))){
         size_t l = strlen(e->d_name);
         if(l < 6 || l >= sizeof v->name) continue;
+        int miss = !strcmp(e->d_name + l - 5, ".none");
+        if(!miss && strcmp(e->d_name + l - 4, ".jpg")) continue;
         char p[300]; struct stat st;
         if(snprintf(p, sizeof p, "%s/%s", NETART_DIR, e->d_name) >= (int)sizeof p || stat(p, &st)) continue;
-        if(!strcmp(e->d_name + l - 5, ".none")){ if(now - st.st_mtime >= NETART_MISS_SECS) unlink(p); continue; }
-        if(strcmp(e->d_name + l - 4, ".jpg")) continue;
         if(n == cap){ int nc = cap ? cap * 2 : 256; void *m = realloc(v, (size_t)nc * sizeof *v); if(!m) break; v = m; cap = nc; }
-        v[n].t = st.st_mtime; v[n].sz = (long long)st.st_size; memcpy(v[n].name, e->d_name, l + 1); total += v[n].sz; n++;
+        v[n].age = age_secs(now, st.st_mtime); v[n].sz = miss ? 0 : (long long)st.st_size;
+        v[n].miss = miss; memcpy(v[n].name, e->d_name, l + 1); total += v[n].sz; n++;
     }
     closedir(d);
-    if(total > NETART_MAX_BYTES){
-        qsort(v, (size_t)n, sizeof *v, ent_cmp);
-        for(int i = 0; i < n && total > NETART_MAX_BYTES; i++){
-            if(now - v[i].t < NETART_KEEP_SECS) break;
-            char p[300]; snprintf(p, sizeof p, "%s/%s", NETART_DIR, v[i].name);
-            if(unlink(p) == 0) total -= v[i].sz;
-        }
+    if(n > 1) qsort(v, (size_t)n, sizeof *v, ent_cmp);
+    for(int i = 0; i < n; i++){
+        if(v[i].miss){ if(v[i].age < NETART_MISS_SECS) continue; }
+        else if(total <= NETART_MAX_BYTES || v[i].age < NETART_KEEP_SECS) continue;
+        char p[300]; snprintf(p, sizeof p, "%s/%s", NETART_DIR, v[i].name);
+        pthread_mutex_lock(&g_file_mu);
+        int gone = unlink(p) == 0;
+        pthread_mutex_unlock(&g_file_mu);
+        if(gone) total -= v[i].sz;
     }
     free(v);
 }

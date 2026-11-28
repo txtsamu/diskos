@@ -34,9 +34,10 @@ static void reset(void){
 }
 static void enq(const char *f, uint32_t age_ms){
     txe_t *e = &g_txq[(g_txh + g_txn) % TX_MAX];
-    snprintf(e->f, sizeof e->f, "%s", f); e->t0 = e->s0 = tx_ms() - age_ms; e->quiet = 0; g_txn++;
+    snprintf(e->f, sizeof e->f, "%s", f); e->t0 = e->s0 = tx_ms() - age_ms; e->next = 0; e->retry = 0; e->quiet = 0; g_txn++;
 }
-static void drain(void){ pthread_mutex_lock(&g_txmu); tx_drain_locked(); pthread_mutex_unlock(&g_txmu); }
+static void drain(void){ if(g_txn) g_txq[g_txh].next = 0; pthread_mutex_lock(&g_txmu); tx_drain_locked(0); pthread_mutex_unlock(&g_txmu); }
+static void pump(void){ pthread_mutex_lock(&g_txmu); tx_drain_locked(0); pthread_mutex_unlock(&g_txmu); }
 
 int main(void){
     CHECK(!tx_stall_reopen(1000, 0) && tx_stall_reopen(2000, 0), "threshold");
@@ -66,6 +67,24 @@ int main(void){
     CHECK(g_txn == 1 && n_new == 0, "waits while /player is absent");
     enoent = 0; drain();
     CHECK(g_txn == 0 && n_new == 1, "sent once /player is back");
+
+    reset(); enoent = 1; enq("0100AAAA", 2500); pump();
+    CHECK(g_txn == 1 && g_txq[g_txh].retry == TX_RETRY_MIN_MS && g_txq[g_txh].next != 0, "absent player backs off 50 ms");
+    pump();
+    CHECK(n_new == 0 && g_txq[g_txh].retry == TX_RETRY_MIN_MS, "a pump inside the window skips the retry");
+    g_txq[g_txh].next -= TX_RETRY_MIN_MS; pump();
+    CHECK(g_txq[g_txh].retry == TX_RETRY_MIN_MS * 2, "backoff doubles once the window passes");
+    g_txq[g_txh].retry = TX_RETRY_MAX_MS; g_txq[g_txh].next = 0; pump();
+    CHECK(g_txq[g_txh].retry == TX_RETRY_MAX_MS, "backoff is capped at 500 ms");
+    reset(); enoent = 1; enq("0100AAAA", 2500); pump();
+    enoent = 0; drain();
+    CHECK(g_txn == 0 && n_new == 1, "delivered on the next due attempt");
+
+    reset(); enoent = 1; enq("0100AAAA", 2500); pump();
+    CHECK(g_txn == 1 && g_txq[g_txh].next != 0, "head waits out a backoff window");
+    int opens_before = opens;
+    CHECK(ipc_send_raw("0105DDDD", 0) == 0 && g_txn == 2, "a fresh send queues without waiting out the backoff");
+    CHECK(opens == opens_before + 1, "a fresh send tries the player at once");
 
     printf(fails ? "FAILED\n" : "ok\n"); return fails != 0;
 }
