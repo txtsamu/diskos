@@ -40,6 +40,7 @@ static const struct { const char *asset, *local; long cap; } OTA_FILES[OTA_NFILE
 #define OTA_UI_IDX 5
 #define OTA_JSON_CAP (256 * 1024)
 #define OTA_MARGIN (1024 * 1024)
+#define OTA_VERIFY_TIMEOUT_MS 120000
 
 int ota_asset_name(int i, const char **asset, const char **local){
     if(i < 0 || i >= OTA_NFILES) return -1;
@@ -345,7 +346,7 @@ static int dl_file(const ota_paths_t *p, const char *tag, const char *asset, int
     FILE *out = fdopen(fd, "wb");
     if(!out){ close(fd); unlinkat(ifd, part, 0); return OTA_E_IO; }
     ota_dl_ctx_t ctx = { .pg = pg, .base = base };
-    int rc = http_download(url, out, cap, 0, ota_dl_cancel, &ctx, ota_dl_progress, &ctx);
+    int rc = http_download(url, out, cap, (int)http_deadline_ms(cap), ota_dl_cancel, &ctx, ota_dl_progress, &ctx);
     int io = 0;
     if(fflush(out) != 0) io = 1;
     if(!io && fsync(fileno(out)) != 0) io = 1;
@@ -434,6 +435,7 @@ int ota_stage(const ota_paths_t *p, const char *running, const char *tag, ota_pr
 
     long long base = 0, ui_size = 0;
     for(int i = 0; i < OTA_NFILES; i++){
+        if(atomic_load(&pg->cancel)) return fin(ufd, ifd, OTA_E_CANCEL);
         long long cap = OTA_FILES[i].cap;
         if(i == OTA_UI_IDX){
             char mt[8192 + 1], sz[16];
@@ -458,7 +460,8 @@ int ota_stage(const ota_paths_t *p, const char *running, const char *tag, ota_pr
     char ui[80], out[512]; size_t got; int capped;
     snprintf(ui, sizeof ui, "%s/mq_ui", ipath);
     char *vargv[] = { "/bin/sh", (char *)p->verifier, (char *)p->rootpub, kep, uep, ipath, ui, NULL };
-    int vrc = command_capture(vargv, out, sizeof out, &got, &capped, 0, 1);
+    int vrc = command_capture(vargv, out, sizeof out, &got, &capped, OTA_VERIFY_TIMEOUT_MS, 1);
+    if(vrc < 0) return fin(ufd, ifd, OTA_E_IO);
     if(vrc != 0 || capped) return fin(ufd, ifd, (vrc == 1 && !capped) ? reject_class(out) : OTA_E_BAD);
     char ver[40], ep[16];
     if(strncmp(out, "OK ", 3) != 0 || tok(out, "version", ver, sizeof ver) != 0 || tok(out, "epoch", ep, sizeof ep) != 0 || !all_digits(ep, 18)) return fin(ufd, ifd, OTA_E_BAD);

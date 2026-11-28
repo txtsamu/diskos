@@ -7,12 +7,35 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define HTTP_DEFAULT_TIMEOUT_MS 60000L
+#define HTTP_MIN_RATE_BPS 8192LL
+#define HTTP_DEADLINE_MAX_MS 86400000L
+#define HTTP_LOW_SPEED_BPS 1024L
+#define HTTP_LOW_SPEED_TIME_S 60L
+
 static pthread_once_t g_once = PTHREAD_ONCE_INIT;
 static pthread_key_t g_key;
+static pthread_mutex_t g_share_lock = PTHREAD_MUTEX_INITIALIZER;
+static CURLSH *g_share;
 
+static void share_lock(CURL *h, curl_lock_data d, curl_lock_access a, void *u){
+    (void)h; (void)d; (void)a; (void)u;
+    pthread_mutex_lock(&g_share_lock);
+}
+static void share_unlock(CURL *h, curl_lock_data d, curl_lock_access a, void *u){
+    (void)h; (void)d; (void)a; (void)u;
+    pthread_mutex_unlock(&g_share_lock);
+}
 static void handle_free(void *p){ if(p) curl_easy_cleanup((CURL *)p); }
 static void global_init(void){
     curl_global_init(CURL_GLOBAL_DEFAULT);
+    g_share = curl_share_init();
+    if(g_share){
+        curl_share_setopt(g_share, CURLSHOPT_LOCKFUNC, share_lock);
+        curl_share_setopt(g_share, CURLSHOPT_UNLOCKFUNC, share_unlock);
+        curl_share_setopt(g_share, CURLSHOPT_SHARE, CURL_LOCK_DATA_DNS);
+        curl_share_setopt(g_share, CURLSHOPT_SHARE, CURL_LOCK_DATA_SSL_SESSION);
+    }
     pthread_key_create(&g_key, handle_free);
 }
 static CURL *handle_get(void){
@@ -24,13 +47,20 @@ static CURL *handle_get(void){
     }
     return h;
 }
-static void common_opts(CURL *h, const char *url, int timeout_ms){
+long http_deadline_ms(long long cap){
+    long long secs = cap > 0 ? cap / HTTP_MIN_RATE_BPS + HTTP_DEFAULT_TIMEOUT_MS / 1000 : HTTP_DEFAULT_TIMEOUT_MS / 1000;
+    if(secs > HTTP_DEADLINE_MAX_MS / 1000) secs = HTTP_DEADLINE_MAX_MS / 1000;
+    return (long)(secs * 1000);
+}
+static void common_opts(CURL *h, const char *url, long timeout_ms){
+    long tmo = timeout_ms > 0 ? timeout_ms : HTTP_DEFAULT_TIMEOUT_MS;
     curl_easy_setopt(h, CURLOPT_URL, url);
     curl_easy_setopt(h, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(h, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(h, CURLOPT_MAXREDIRS, 3L);
-    curl_easy_setopt(h, CURLOPT_CONNECTTIMEOUT_MS, (long)(timeout_ms > 0 && timeout_ms < 8000 ? timeout_ms : 8000));
-    if(timeout_ms > 0) curl_easy_setopt(h, CURLOPT_TIMEOUT_MS, (long)timeout_ms);
+    curl_easy_setopt(h, CURLOPT_CONNECTTIMEOUT_MS, tmo < 8000 ? tmo : 8000L);
+    curl_easy_setopt(h, CURLOPT_TIMEOUT_MS, tmo);
+    if(g_share) curl_easy_setopt(h, CURLOPT_SHARE, g_share);
     curl_easy_setopt(h, CURLOPT_CAINFO, "/etc/ssl/certs/ca-certificates.crt");
     curl_easy_setopt(h, CURLOPT_USERAGENT, "diskOS/1.2.1");
     curl_easy_setopt(h, CURLOPT_PROTOCOLS_STR, "http,https");
@@ -116,16 +146,17 @@ int http_download(const char *url, FILE *out, long long cap, int timeout_ms,
     CURL *h = handle_get();
     if(!h) return -1;
     curl_easy_reset(h);
-    common_opts(h, url, timeout_ms);
     dl_t d = { .f = out, .cap = cap, .cancel = cancel, .cancel_ctx = cancel_ctx,
                .progress = progress, .progress_ctx = progress_ctx };
+    long tmo = timeout_ms > 0 ? (long)timeout_ms : http_deadline_ms(cap);
+    common_opts(h, url, tmo);
     curl_easy_setopt(h, CURLOPT_WRITEFUNCTION, dl_write);
     curl_easy_setopt(h, CURLOPT_WRITEDATA, &d);
     curl_easy_setopt(h, CURLOPT_XFERINFOFUNCTION, dl_xfer);
     curl_easy_setopt(h, CURLOPT_XFERINFODATA, &d);
     curl_easy_setopt(h, CURLOPT_NOPROGRESS, 0L);
-    curl_easy_setopt(h, CURLOPT_LOW_SPEED_LIMIT, 1L);
-    curl_easy_setopt(h, CURLOPT_LOW_SPEED_TIME, 30L);
+    curl_easy_setopt(h, CURLOPT_LOW_SPEED_LIMIT, HTTP_LOW_SPEED_BPS);
+    curl_easy_setopt(h, CURLOPT_LOW_SPEED_TIME, HTTP_LOW_SPEED_TIME_S);
     CURLcode rc = curl_easy_perform(h);
     long code = 0;
     curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &code);
