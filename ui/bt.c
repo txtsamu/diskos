@@ -46,14 +46,9 @@ static void scan_stop(void){
 static int run_cap_bounded(const char *cmd, char *out, int cap, int timeout_ms){
     size_t len = 0;
     int truncated = 0;
-    command_capture_shell(cmd, out, (size_t)cap, &len, &truncated, timeout_ms);
-    return (int)len;
-}
-static int run_cap(const char *cmd, char *out, int cap){
-    size_t len = 0;
-    int truncated = 0;
-    if(command_capture_shell(cmd, out, (size_t)cap, &len, &truncated, 0) < 0 && len == 0)
-        fprintf(stderr, "bt run_cap failed: %s\n", cmd);
+    int rc = command_capture_shell(cmd, out, (size_t)cap, &len, &truncated, timeout_ms);
+    if(rc < 0 && len == 0)
+        fprintf(stderr, "bt command failed: %s\n", cmd);
     return (int)len;
 }
 
@@ -100,7 +95,7 @@ static void list_msg_scanning(void){
 }
 
 static int bt_on(void){
-    char b[64]; run_cap("pidof bluetoothd 2>/dev/null", b, sizeof b);
+    char b[64]; run_cap_bounded("pidof bluetoothd 2>/dev/null", b, sizeof b, 2500);
     if(!b[0]) return 0;
     char s[2048]; run_cap_bounded("bluetoothctl show 2>/dev/null", s, sizeof s, 250);
     return strstr(s, "Powered: yes") != NULL;
@@ -251,7 +246,11 @@ void ui_bt_codec_upgrade_arm(const char *mac, int fresh){
     pthread_mutex_unlock(&g_cq_mu);
     if(choice > 0 && !g_cq_timer) g_cq_timer = lv_timer_create(bt_codec_upgrade_cb, 2000, NULL);
 }
-static void bt_enable(void){
+static lv_timer_t *g_bt_enable_retry;
+static int         g_bt_enable_retry_n;
+static unsigned    g_bt_power_gen;
+
+static void bt_enable_run(void){
     if(access("/tmp/bt_enabling", F_OK) == 0) return;
     system("touch /tmp/bt_enabling 2>/dev/null");
     system(
@@ -275,13 +274,40 @@ static void bt_enable(void){
         "  rm -f /tmp/bt_enabling "
         ") >/dev/null 2>&1 &");
 }
+static void bt_enable_retry_cb(lv_timer_t *t){
+    int waiting = access("/tmp/bt_disabling", F_OK) == 0;
+    if(waiting && ++g_bt_enable_retry_n < 40) return;
+    lv_timer_del(t); g_bt_enable_retry = NULL;
+    if(waiting) system("rm -f /tmp/bt_disabling");
+    bt_enable_run();
+}
+static void bt_enable(void){
+    if(access("/tmp/bt_disabling", F_OK) == 0){
+        if(!g_bt_enable_retry){
+            g_bt_enable_retry_n = 0;
+            g_bt_enable_retry = lv_timer_create(bt_enable_retry_cb, 200, NULL);
+        }
+        return;
+    }
+    bt_enable_run();
+}
 static void bt_disable(void){
     scan_abort();
     bt_autoroute_stop();
-    system("( rm -f /tmp/bt_enabling; "
-           "killall -9 bluealsa bluetoothd brcm_patchram_plus fiio_bluetoothctl bt-agent 2>/dev/null; "
-           "hciconfig hci0 down >/dev/null 2>&1; "
-           "rfkill block bluetooth >/dev/null 2>&1 ) >/dev/null 2>&1 &");
+    if(g_bt_enable_retry){ lv_timer_del(g_bt_enable_retry); g_bt_enable_retry = NULL; }
+    g_bt_enable_retry_n = 0;
+    unsigned gen = ++g_bt_power_gen;
+    char cmd[512];
+    snprintf(cmd, sizeof cmd, "echo %u > /tmp/bt_disabling 2>/dev/null", gen);
+    system(cmd);
+    snprintf(cmd, sizeof cmd,
+             "( rm -f /tmp/bt_enabling; "
+             "killall -9 bluealsa bluetoothd brcm_patchram_plus fiio_bluetoothctl bt-agent 2>/dev/null; "
+             "hciconfig hci0 down >/dev/null 2>&1; "
+             "rfkill block bluetooth >/dev/null 2>&1; "
+             "[ \"$(cat /tmp/bt_disabling 2>/dev/null)\" = \"%u\" ] && rm -f /tmp/bt_disabling "
+             ") >/dev/null 2>&1 &", gen);
+    system(cmd);
 }
 
 static int bt_mac_valid(const char *mac){
@@ -350,7 +376,7 @@ static int bt_dev_connected(const char *mac){
     if(!bt_mac_valid(mac)) return 0;
     char cmd[160], buf[2048];
     snprintf(cmd, sizeof cmd, "bluetoothctl info %s 2>/dev/null", mac);
-    run_cap(cmd, buf, sizeof buf);
+    run_cap_bounded(cmd, buf, sizeof buf, 8000);
     for(char *l = buf; l && *l; ){
         char *nl = strchr(l, '\n'); if(nl) *nl = 0;
         char *p = l; while(*p == ' ' || *p == '\t') p++;
@@ -498,7 +524,7 @@ void bt_info_open(void){
     lv_obj_clean(g_info_list);
     char cmd[128], buf[2048], val[96];
     snprintf(cmd, sizeof cmd, "bluetoothctl info %s 2>/dev/null", g_sel_mac);
-    run_cap(cmd, buf, sizeof buf);
+    run_cap_bounded(cmd, buf, sizeof buf, 8000);
     char *p = strstr(buf, "Name: ");
     if(p && sscanf(p+6, "%95[^\n]", val) == 1) info_row("Name", val);
     info_row("Address", g_sel_mac);
@@ -581,7 +607,7 @@ static int             g_scan_pending = 0;
 
 static void *scan_worker(void *arg){
     unsigned my_gen = (unsigned)(intptr_t)arg;
-    char buf[8192]; run_cap("bluetoothctl devices 2>/dev/null", buf, sizeof buf);
+    char buf[8192]; run_cap_bounded("bluetoothctl devices 2>/dev/null", buf, sizeof buf, 20000);
     bt_scan_dev_t res[40]; int n = 0;
     char *l = buf;
     while(l && *l && n < 40){
@@ -592,7 +618,7 @@ static void *scan_worker(void *arg){
             if(name[0] && bt_mac_valid(mac)){
                 char cmd[128], info[2048];
                 snprintf(cmd, sizeof cmd, "bluetoothctl info %s 2>/dev/null", mac);
-                run_cap(cmd, info, sizeof info);
+                run_cap_bounded(cmd, info, sizeof info, 8000);
                 char icon[64], cv[16];
                 if(bt_info_prop(info, "Icon:", icon, sizeof icon) && !strncmp(icon, "audio", 5)){
                     snprintf(res[n].mac,  sizeof res[n].mac,  "%s", mac);
@@ -609,8 +635,8 @@ static void *scan_worker(void *arg){
     if(my_gen == g_scan_gen){
         memcpy(g_scan_res, res, (size_t)n * sizeof(bt_scan_dev_t));
         g_scan_n = n; g_scan_done = 1;
-        g_scan_running = 0;
     }
+    g_scan_running = 0;
     pthread_mutex_unlock(&g_scan_mu);
     return NULL;
 }
@@ -632,12 +658,23 @@ static void scan_render(void){
 
 static void scanpoll_cb(lv_timer_t *t){
     (void)t;
-    int done;
-    pthread_mutex_lock(&g_scan_mu); done = g_scan_done; pthread_mutex_unlock(&g_scan_mu);
-    if(!done){
-        if(++g_scanpoll_n < 100) return;
-        pthread_mutex_lock(&g_scan_mu); g_scan_gen++; g_scan_running = 0; pthread_mutex_unlock(&g_scan_mu);
+    int done, running;
+    pthread_mutex_lock(&g_scan_mu);
+    done = g_scan_done;
+    running = g_scan_running;
+    if(!done && running && ++g_scanpoll_n < 100){
+        pthread_mutex_unlock(&g_scan_mu);
+        return;
     }
+    if(!done && running){
+        g_scan_gen++;
+        g_scanpoll_n = 0;
+        if(g_scan_pending){
+            pthread_mutex_unlock(&g_scan_mu);
+            return;
+        }
+    }
+    pthread_mutex_unlock(&g_scan_mu);
     if(g_scanpoll_timer){ lv_timer_del(g_scanpoll_timer); g_scanpoll_timer = NULL; }
     if(g_scan_pending){ g_scan_pending = 0; scan_kick(); return; }
     scan_render();
@@ -688,8 +725,9 @@ static void scan_abort(void){
     if(g_scan_timer){ lv_timer_del(g_scan_timer); g_scan_timer = NULL; }
     if(g_scanpoll_timer){ lv_timer_del(g_scanpoll_timer); g_scanpoll_timer = NULL; }
     radio_watch_cancel(&g_scanwait_watch);
+    g_scan_pending = 0;
     pthread_mutex_lock(&g_scan_mu);
-    g_scan_gen++; g_scan_running = 0; g_scan_n = 0; g_scan_done = 0;
+    g_scan_gen++; g_scan_n = 0; g_scan_done = 0;
     pthread_mutex_unlock(&g_scan_mu);
 }
 static void start_scan(void){
