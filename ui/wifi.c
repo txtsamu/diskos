@@ -427,10 +427,14 @@ static void wifi_lease_advance(const struct wifi_obs *o, uint32_t now){
     if(!wifi_lease_matches(o) || g_lease.phase == LEASE_NONE ||
        (g_lease.phase == LEASE_FAILED && now - g_lease.since >= 1000)){
         int first = !g_lease.epoch && g_lease.seen_empty && o->ip == 0;
+        int boot_ready = !g_lease.epoch && o->ip == 1 && o->idle;
         g_lease.net = *o; g_lease.intent = g_intent_epoch; g_lease.player = ipc_generation();
-        g_lease.epoch++; g_lease.since = now; g_lease.seen_empty = first; g_lease.resume = LEASE_NONE;
-        if(first) g_lease.phase = LEASE_ACQUIRE;
-        else if(g_lease.released){
+        g_lease.epoch++; g_lease.since = now; g_lease.seen_empty = first || boot_ready; g_lease.resume = LEASE_NONE;
+        if(boot_ready) g_lease.phase = LEASE_READY;
+        else if(first){
+            if(o->idle && !o->sockets) (void)wifi_dhcp_signal(o->dhcp, SIGUSR1);
+            g_lease.phase = LEASE_ACQUIRE;
+        } else if(g_lease.released){
             g_lease.seen_empty = 1;
             g_lease.phase = wifi_dhcp_signal(o->dhcp, SIGUSR1) ? LEASE_ACQUIRE : LEASE_FAILED;
             if(g_lease.phase == LEASE_ACQUIRE) g_lease.released = g_lease.release_evidence = 0;
@@ -479,7 +483,7 @@ static void wifi_lease_events(void){
     if(g_lease_helper < 0) g_lease_helper = 0;
 }
 static int wifi_lease_slow(void){
-    return g_lease.phase == LEASE_FAILED && !g_conn_timer && !g_scan_timer &&
+    return (g_lease.phase == LEASE_FAILED || g_lease.phase == LEASE_NONE) && !g_conn_timer && !g_scan_timer &&
         !(g_lease.resume == LEASE_ACQUIRE && lv_tick_elaps(g_lease.since) <= 30000);
 }
 static void wifi_lease_step(void){
@@ -558,8 +562,8 @@ void wifi_supervise(void){
     static uint32_t lease_check;
     int event = wifi_lease_consume();
     if(!event && lv_tick_elaps(lease_check) >= 100 &&
-       (g_lease.phase == LEASE_RELEASE || g_lease.phase == LEASE_ACQUIRE ||
-        g_lease.phase == LEASE_FAILED)){
+       (g_lease.phase == LEASE_NONE || g_lease.phase == LEASE_RELEASE ||
+        g_lease.phase == LEASE_ACQUIRE || g_lease.phase == LEASE_FAILED)){
         lease_check = lv_tick_get(); wifi_lease_step();
     }
     static uint32_t last_check = 0;
@@ -794,7 +798,7 @@ static void wifi_connect(const char *ssid, const char *key){
     g_conn_id = id;
     ui_toast("Connecting...");
     g_conn_start = lv_tick_get();
-    g_conn_timer = lv_timer_create(conn_poll_cb, 1000, NULL);
+    g_conn_timer = lv_timer_create(conn_poll_cb, 250, NULL);
 }
 
 static void psk_done(const char *text){
