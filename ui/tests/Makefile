@@ -123,6 +123,10 @@ TESTS += nowplay_test
 nowplay_test_SRCS := ../nowplay.c nowplay_test.c
 nowplay_test_DEPS := ../nowplay.h ../ipc.h
 
+TESTS += splash_test
+splash_test_SRCS := splash_test.c
+splash_test_DEPS := ../splash.h
+
 TESTS += outroute_test
 outroute_test_SRCS := ../outroute.c ../outseq.c ../playerset.c outroute_test.c
 outroute_test_DEPS := ../outroute.h ../outseq.h ../playerset.h

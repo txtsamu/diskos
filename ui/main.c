@@ -31,6 +31,7 @@
 #include "fb_pan.h"
 #include "controls.h"
 #include "screens.h"
+#include "splash.h"
 #include "screens_ui.h"
 #include "outroute.h"
 #include "dacvol_sys.h"
@@ -1100,20 +1101,26 @@ static void sd_degraded_notice_cb(lv_timer_t *t){
     if(sd_held()) ui_toast("SD protection unavailable - library and artwork are off");
 }
 static void sd_features_gate_cb(lv_timer_t *t){
-    static int polls, last_status = 99;
+    static int polls, last_status = 99, opened;
     int status = launch_status_get();
     polls++;
     if(status != last_status){ bootlog_event("sd gate: launch status %d at poll %d", status, polls); last_status = status; }
     sd_gate_t gate = sd_gate_poll(status);
-    if(gate == SD_GATE_WAIT) return;
     if(gate == SD_GATE_OPENED){
         bootlog_event("sd gate: opened at poll %d", polls);
+        opened = 1;
+        lv_timer_set_period(t, 100);
+    }
+    if(opened && !splash_active()){
+        opened = 0;
+        bootlog_event("sd gate: start card and artwork after splash");
         card_coldplug_start();
         ui_art_retry();
         coverart_prewarm_start();
         albumwall_prewarm_seed();
         lv_timer_set_period(t, 5000);
     }
+    if(gate == SD_GATE_WAIT) return;
     if(gate != SD_GATE_DENIED) return;
     bootlog_event("sd gate: DENIED launch_status=%d polls=%d", status, polls);
     bootlog_event_file("launch status file", "/tmp/.diskos_launch_status");
@@ -1322,6 +1329,7 @@ int main(int argc, char **argv){
         else if(!strcmp(argv[1],"pet")) start = SCR_TAMA;
         else if(!strcmp(argv[1],"dac")) start = SCR_DAC;
     }
+    if(session_entry() != SESSION_RELAUNCH) splash_start();
     screen_show(start);
     lv_obj_invalidate(lv_screen_active());
     lv_refr_now(NULL);
@@ -1346,7 +1354,6 @@ int main(int argc, char **argv){
             fprintf(stderr, "theme reload: kept route %d, source mode %d (gen %u)\n", outroute_route(), session_source_mode(), ipc_generation()); fflush(stderr);
         }
     }
-    else splash_start();
     if(session_adopt_detected(ipc_generation(), ui_detect_source_mode())){
         outroute_adopt();
         fprintf(stderr, "startup: Player already in USB DAC mode - adopted, no restore (gen %u)\n", ipc_generation()); fflush(stderr);
@@ -1365,7 +1372,16 @@ int main(int argc, char **argv){
       alarm(0);
       signal(SIGALRM, SIG_IGN);
       sigprocmask(SIG_UNBLOCK, &as, NULL); }
+    int splash_ready_sent = 0;
+    int art_held = 0;
     for(;;){
+        if(splash_active()){
+            if(!art_held){ art_held = 1; lv_timer_pause(g_t_art); }
+        } else if(art_held){
+            art_held = 0;
+            lv_timer_resume(g_t_art);
+            ui_art_poll(NULL);
+        }
         if(ipc_take_reconnected()){
             admit_note_player_restart();
             booksess_player_restarted();
@@ -1377,7 +1393,7 @@ int main(int argc, char **argv){
         if(bootstate_take_change()) nowplay_invalidate();
         opus_title_tick();
         ipc_get_now(&st, &ev);
-        wifi_supervise();
+        if(!splash_active()) wifi_supervise();
         dacvol_tick();
         static int prev_dacvol_owned = 0;
         int dacvol_owned = dacvol_owns_volume();
@@ -1409,7 +1425,7 @@ int main(int argc, char **argv){
         nowplay_publish(&g_nowplay_env, &st, &ev, playing, g_idle.bl_state != 2,
                         g_idle.bl_state != 2 && (g_draw_dark || ui_take_art_force()));
         if(g_idle.bl_state != 2 && g_draw_dark){
-            ui_art_poll(NULL);
+            if(!art_held) ui_art_poll(NULL);
             lv_timer_pause(g_t_art);
             clock_tick(NULL);
         }
@@ -1428,8 +1444,9 @@ int main(int argc, char **argv){
         kit_cursor_sync(g_idle.bl_state != 2);
         albumwall_poll_sync(g_idle.bl_state != 2);
         uint32_t wait = lv_timer_handler();
+        if(!splash_ready_sent){ splash_ready_sent = 1; splash_ready(); }
         if(g_idle.bl_state != 2 && g_draw_dark){
-            lv_timer_resume(g_t_art);
+            if(!art_held) lv_timer_resume(g_t_art);
             draw_set_dark(0);
         }
 #ifdef DISKOS_PROFILE

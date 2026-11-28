@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Copyright (C) 2026 diskOS contributors */
 #include "screens.h"
+#include "splash.h"
 #include "theme.h"
 #include "theme_kit.h"
 #include "bootstate.h"
@@ -8,7 +9,6 @@
 #include <stdio.h>
 #include <string.h>
 
-#define SP_MIN_MS   1000
 #define SP_CYCLE_MS 720
 #define SP_FADE_MS  250
 #define SP_POLL_MS  50
@@ -19,6 +19,7 @@ static struct {
     lv_timer_t *poll;
     int frames;
     int fading;
+    int ready;
     uint32_t t0;
 } g_sp;
 
@@ -45,8 +46,7 @@ static void splash_fade_done(lv_anim_t *a){
 static void splash_poll_cb(lv_timer_t *t){
     (void)t;
     if(!g_sp.root || g_sp.fading) return;
-    if(lv_tick_elaps(g_sp.t0) < SP_MIN_MS) return;
-    if(bootstate_starting()) return;
+    if(!splash_should_fade(lv_tick_elaps(g_sp.t0), g_sp.ready, bootstate_starting())) return;
     g_sp.fading = 1;
     if(g_sp.poll){ lv_timer_delete(g_sp.poll); g_sp.poll = NULL; }
     lv_anim_t a;
@@ -58,6 +58,10 @@ static void splash_poll_cb(lv_timer_t *t){
     lv_anim_set_completed_cb(&a, splash_fade_done);
     lv_anim_start(&a);
 }
+
+void splash_ready(void){ g_sp.ready = 1; }
+
+int splash_active(void){ return g_sp.root != NULL; }
 
 void splash_start(void){
     if(g_sp.root) return;
