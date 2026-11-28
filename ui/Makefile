@@ -14,8 +14,11 @@ CFLAGS := -Os -pipe -std=gnu11 -static -pthread -D_GNU_SOURCE -DLV_CONF_INCLUDE_
   -I$(APP) -I$(NUI) -Wall -MMD -MP $(REPRO_FLAGS) $(FP_FLAGS)
 CFLAGS += $(EXTRA_CFLAGS)
 CFLAGS += -I$(NUI)/third_party/freetype-2.13.3/include
+HTTP_OUT := $(NUI)/third_party/out/mipsel
+HTTP_LIBS := $(HTTP_OUT)/lib/libcurl.a $(HTTP_OUT)/lib/libmbedtls.a $(HTTP_OUT)/lib/libmbedx509.a $(HTTP_OUT)/lib/libmbedcrypto.a
+CFLAGS += -I$(HTTP_OUT)/include -DCURL_STATICLIB
 LDFLAGS := -static -pthread -Wl,--gc-sections
-LDLIBS  := $(NUI)/third_party/out/mipsel/libfreetype.a -lm -lrt
+LDLIBS  := $(NUI)/third_party/out/mipsel/libfreetype.a -lm -lrt $(HTTP_LIBS)
 
 LVGL_SRCS := $(sort $(shell find $(LVGL)/src -name "*.c"))
 APP_EXCLUDE := $(APP)/fbshot.c $(APP)/mqcap.c $(APP)/mqfeed.c $(APP)/mqsend.c $(APP)/prof.c $(APP)/psend.c $(APP)/sqlite3.c $(APP)/touchcap.c $(APP)/touchdisc.c
@@ -38,7 +41,10 @@ FT_INPUTS := $(shell find $(NUI)/third_party/freetype-2.13.3/include $(NUI)/thir
 $(NUI)/third_party/out/mipsel/libfreetype.a: $(FT_INPUTS)
 	CROSS="$(CROSS)" sh $(NUI)/third_party/build-freetype.sh mipsel
 
-mq_ui: $(OBJS) $(NUI)/third_party/out/mipsel/libfreetype.a
+$(HTTP_OUT)/lib/libcurl.a: $(NUI)/third_party/build-http.sh
+	CROSS="$(CROSS)" sh $(NUI)/third_party/build-http.sh
+
+mq_ui: $(OBJS) $(NUI)/third_party/out/mipsel/libfreetype.a $(HTTP_OUT)/lib/libcurl.a
 	@$(MAKE) --no-print-directory check-theme
 	$(CC) $(LDFLAGS) -o $@ $(OBJS) $(LDLIBS)
 	cp -f $@ $@.debug

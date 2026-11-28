@@ -10,7 +10,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
-#include "command_spawn.h"
+#include "http.h"
 #include <time.h>
 #include <unistd.h>
 #include <dirent.h>
@@ -197,11 +197,10 @@ int ota_fetch_release(const ota_paths_t *p, char *tag, size_t n, int *has_bundle
     if(has_bundle) *has_bundle = 0;
     char *buf = malloc(OTA_JSON_CAP + 1);
     if(!buf) return -1;
-    char *argv[] = { "wget", "-qO-", "-T", "12", "-t", "1", (char *)p->latest_url, NULL };
-    size_t got; int capped;
-    int rc = run_capture(argv, 1, 0, buf, OTA_JSON_CAP + 1, &got, &capped, 20000);
+    size_t got = 0; int capped = 0;
+    int rc = http_get(p->latest_url, buf, OTA_JSON_CAP + 1, &got, &capped, 20000);
     int ok = -1;
-    if(rc == 0 && !capped && sys_parse_tag(buf, tag, n) == 0){
+    if(rc == 0 && !capped && got > 0 && sys_parse_tag(buf, tag, n) == 0){
         ok = 0;
         int tv[3];
         if(has_bundle) *has_bundle = ota_ver_parse(tag, 1, tv) == 0 && ota_assets_ok(buf);
@@ -369,47 +368,47 @@ static int read_epochs(const ota_paths_t *p, char *key, char *ui, size_t n){
     return 0;
 }
 
+typedef struct {
+    ota_prog_t *pg;
+    long long base;
+} ota_dl_ctx_t;
+
+static int ota_dl_cancel(void *ctx){
+    ota_dl_ctx_t *c = ctx;
+    return c->pg && atomic_load(&c->pg->cancel);
+}
+static void ota_dl_progress(void *ctx, long long bytes){
+    ota_dl_ctx_t *c = ctx;
+    if(c->pg) atomic_store(&c->pg->done, (long)(c->base + bytes));
+}
+
 static int dl_file(const ota_paths_t *p, const char *tag, const char *asset, int ifd, const char *local, long long cap, ota_prog_t *pg, long long base){
-    char url[400], part[80], target[160];
+    char url[400], part[80];
     if(snprintf(url, sizeof url, "%s/%s/%s", p->dl_base, tag, asset) >= (int)sizeof url) return OTA_E_BAD;
     if(snprintf(part, sizeof part, "%s.part", local) >= (int)sizeof part) return OTA_E_BAD;
-    snprintf(target, sizeof target, "/proc/self/fd/3/%s", part);
     unlinkat(ifd, part, 0);
-    char blocks[24]; snprintf(blocks, sizeof blocks, "%lld", cap > 0 ? cap / 512 + 2 : 0LL);
-    char *argv[] = { "/bin/sh", "-c", cap > 0 ? "ulimit -f \"$1\" || exit 126; exec wget -q -T 15 -t 1 -O \"$2\" \"$3\""
-                                              : "exec wget -q -T 15 -t 1 -O \"$2\" \"$3\"",
-                     "sh", blocks, target, url, NULL };
-    pid_t pid;
-    if(command_spawn_io(&pid, argv, -1, ifd) != 0) return OTA_E_IO;
-    struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
-    time_t last = now.tv_sec; long long lastsz = -1;
-    int st = 0, rc = OTA_OK;
-    for(;;){
-        pid_t r = waitpid(pid, &st, WNOHANG);
-        struct stat sb; long long sz = fstatat(ifd, part, &sb, AT_SYMLINK_NOFOLLOW) == 0 ? (long long)sb.st_size : 0;
-        atomic_store(&pg->done, (long)(base + sz));
-        if(r == pid) break;
-        if(r < 0 && errno != EINTR){ rc = OTA_E_IO; break; }
-        int kill_it = 0;
-        clock_gettime(CLOCK_MONOTONIC, &now);
-        if(atomic_load(&pg->cancel)){ rc = OTA_E_CANCEL; kill_it = 1; }
-        else if(cap > 0 && sz > cap){ rc = OTA_E_BAD; kill_it = 1; }
-        else if(sz != lastsz){ lastsz = sz; last = now.tv_sec; }
-        else if(now.tv_sec - last >= OTA_STALL_S){ rc = OTA_E_NET; kill_it = 1; }
-        if(kill_it){
-            killpg(pid, SIGKILL); kill(pid, SIGKILL);
-            while(waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
-            unlinkat(ifd, part, 0);
-            return rc;
-        }
-        struct timespec ts = { 0, 50 * 1000 * 1000 };
-        nanosleep(&ts, NULL);
+    int fd = openat(ifd, part, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if(fd < 0) return OTA_E_IO;
+    FILE *out = fdopen(fd, "wb");
+    if(!out){ close(fd); unlinkat(ifd, part, 0); return OTA_E_IO; }
+    ota_dl_ctx_t ctx = { .pg = pg, .base = base };
+    int rc = http_download(url, out, cap, 0, ota_dl_cancel, &ctx, ota_dl_progress, &ctx);
+    int io = 0;
+    if(fflush(out) != 0) io = 1;
+    if(!io && fsync(fileno(out)) != 0) io = 1;
+    if(fclose(out) != 0) io = 1;
+    if(rc != 0 || io){
+        unlinkat(ifd, part, 0);
+        if(rc == -2) return OTA_E_BAD;
+        if(rc == -3) return OTA_E_CANCEL;
+        return OTA_E_NET;
     }
-    if(rc != OTA_OK){ unlinkat(ifd, part, 0); return rc; }
     struct stat sb;
-    int have = fstatat(ifd, part, &sb, AT_SYMLINK_NOFOLLOW) == 0 && S_ISREG(sb.st_mode);
-    if(have && cap > 0 && (long long)sb.st_size > cap){ unlinkat(ifd, part, 0); return OTA_E_BAD; }
-    if(!WIFEXITED(st) || WEXITSTATUS(st) != 0 || !have || sb.st_size <= 0){ unlinkat(ifd, part, 0); return OTA_E_NET; }
+    if(fstatat(ifd, part, &sb, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISREG(sb.st_mode) ||
+       sb.st_size <= 0 || (cap > 0 && (long long)sb.st_size > cap)){
+        unlinkat(ifd, part, 0);
+        return OTA_E_NET;
+    }
     if(renameat(ifd, part, ifd, local) != 0){ unlinkat(ifd, part, 0); return OTA_E_IO; }
     return OTA_OK;
 }

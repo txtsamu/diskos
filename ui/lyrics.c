@@ -8,6 +8,7 @@
 #include "musicdb.h"
 #include "config.h"
 #include "lrc.h"
+#include "http.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -167,7 +168,7 @@ static int json_lyrics(const char *resp, const char *key, char *out, int cap)
 static void *lyrics_thread(void *arg)
 {
     ly_job_t *job = (ly_job_t *)arg;
-    char cmd[1200];
+    char url[1200], tq[600], aq[400];
     static char resp[32768];
     resp[0] = 0;
     g_lbuf[0] = 0;
@@ -195,15 +196,15 @@ static void *lyrics_thread(void *arg)
 
     if(!g_lbuf[0] && job->title[0] && job->online){
         pthread_mutex_lock(&g_ly_mu); g_lphase = 1; pthread_mutex_unlock(&g_ly_mu);
+        urlenc(job->title, tq, sizeof tq);
+        urlenc(job->artist, aq, sizeof aq);
         if(job->artist[0])
-            snprintf(cmd, sizeof cmd,
-                "wget -qO- -T 12 -t 1 'https://lrclib.net/api/search?track_name=%s&artist_name=%s' 2>/dev/null",
-                job->title, job->artist);
+            snprintf(url, sizeof url, "https://lrclib.net/api/search?track_name=%s&artist_name=%s", tq, aq);
         else
-            snprintf(cmd, sizeof cmd,
-                "wget -qO- -T 12 -t 1 'https://lrclib.net/api/search?track_name=%s' 2>/dev/null", job->title);
-        int n = ui_run_cap_bounded(cmd, resp, sizeof resp, 20000);
-        if(n <= 0) fprintf(stderr, "lyrics fetch failed\n");
+            snprintf(url, sizeof url, "https://lrclib.net/api/search?track_name=%s", tq);
+        size_t n = 0; int over = 0;
+        int rc = http_get(url, resp, sizeof resp, &n, &over, 20000);
+        if(rc != 0 || n == 0) fprintf(stderr, "lyrics fetch failed\n");
         g_lkind = 2;
         if(!json_lyrics(resp, "syncedLyrics", g_lbuf, sizeof g_lbuf)){
             g_lkind = 1;

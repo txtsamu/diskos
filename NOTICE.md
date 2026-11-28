@@ -263,6 +263,8 @@ in `site/fonts/`; see [the font index](licenses/README.md#website-fonts).
   | **LVGL** (UI toolkit) | MIT | `licenses/MIT-LVGL.txt` |
   | **JSMN** (JSON parser) | MIT | `licenses/MIT-JSMN.txt` |
   | **SQLite** (amalgamation) | Public domain | https://sqlite.org/copyright.html |
+  | **libcurl 8.11.1** (HTTP stack) | curl licence (MIT-like) | `licenses/curl.txt`; source: https://curl.se/download/curl-8.11.1.tar.gz |
+  | **mbedTLS 3.6.2** (TLS) | Apache-2.0 or GPL-2.0-or-later | `licenses/Apache-2.0-mbedTLS.txt`; source: https://github.com/Mbed-TLS/mbedtls/releases/tag/mbedtls-3.6.2 |
   | **MD5** (Peslyak/Solar Designer) | Public domain | `ui/md5.c` |
   | **QR Code generator** (Nayuki `qrcodegen`) | MIT | `licenses/MIT-qrcodegen.txt` |
   | **TJpgDec** (tiny JPEG decoder, via LVGL) | BSD-style (ChaN) | `licenses/LICENSE-TJpgDec.txt` |
@@ -280,6 +282,11 @@ in `site/fonts/`; see [the font index](licenses/README.md#website-fonts).
   | **Courier Prime** (converted as `diskos_zine`) | SIL OFL 1.1 | `licenses/OFL-1.1-CourierPrime.txt` |
   | **Rubik Glitch** (converted as `diskos_zine_glitch`) | SIL OFL 1.1 | `licenses/OFL-1.1-RubikGlitch.txt` |
   | **Font Awesome Free** glyphs (via LVGL `LV_SYMBOL_*`) | OFL 1.1 (fonts) + CC-BY 4.0 (icons) | `licenses/OFL-1.1-FontAwesome.txt`, `licenses/CC-BY-4.0.txt` |
+
+libcurl and mbedTLS are built from pinned upstream tarballs by
+`ui/third_party/build-http.sh`, which checks their SHA-256 before building.
+Their sources are not vendored here; the first build needs network access and
+caches the tarballs under `ui/third_party/out/`.
 
 The UI is based in part on the work of the FreeType Team. Portions of this
 software are copyright (C) 2024 The FreeType Project (https://freetype.org/).

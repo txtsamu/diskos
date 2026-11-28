@@ -38,6 +38,11 @@ Changes in this fork since 1.2.1. Flashed and checked on a Snowsky Disc running 
 
 ### Changed
 
+- **Online lookups now reuse HTTPS connections.** Cover art, lyrics, weather, the update check and OTA
+  downloads use one in-process libcurl + mbedTLS stack instead of spawning `wget` per request. The
+  build fetches pinned libcurl 8.11.1 and mbedTLS 3.6.2 tarballs, checks their SHA-256, and links
+  them statically; `mq_ui` grows by about 1 MB. OTA downloads now write in-process with the same size
+  cap, stall timeout and cancel. Not yet flashed.
 - **Composition root split**: six modules came out of `ui/main.c`, each with its own host tests. `card` owns the card's
   physical facts and mutations (mount with the filesystem preference, the release-ladder unmount that asks the Player and
   retries for up to 4 s, the flush, and the boot-time cold mount with its export rollback); `cardclose` owns the drain,

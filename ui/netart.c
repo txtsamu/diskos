@@ -5,7 +5,7 @@
 #include "musicdb.h"
 #include "sysconfig.h"
 #include "sdio.h"
-#include "command_spawn.h"
+#include "http.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,9 +21,6 @@
 #include <sys/time.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
-#include <sys/wait.h>
-#include <poll.h>
-#include <signal.h>
 
 #ifndef NETART_SD_ROOT
 #define NETART_SD_ROOT "/tmp/sdcard/.diskos"
@@ -212,58 +209,18 @@ static void prune_locked(void){
 }
 #define NETART_SEARCH_MS 12000
 #define NETART_DL_MS 30000
-static int run_http(char *const argv[], unsigned char *buf, size_t cap, size_t *got, int *over, int timeout_ms){
-    int pfd[2];
-    *got = 0; *over = 0;
-    if(pipe(pfd) != 0) return -1;
-    pid_t pid;
-    if(command_spawn_io(&pid, argv, pfd[1], -1) != 0){ close(pfd[0]); close(pfd[1]); return -1; }
-    close(pfd[1]);
-    long long deadline = mono_ms() + timeout_ms;
-    for(;;){
-        long long left = deadline - mono_ms();
-        if(left <= 0) break;
-        struct pollfd pf = { pfd[0], POLLIN, 0 };
-        int pr = poll(&pf, 1, left > 1000 ? 1000 : (int)left);
-        if(pr < 0 && errno == EINTR) continue;
-        if(pr <= 0) continue;
-        ssize_t r = read(pfd[0], buf + *got, cap - *got);
-        if(r < 0 && errno == EINTR) continue;
-        if(r <= 0) break;
-        *got += (size_t)r;
-        if(*got >= cap){ *over = 1; break; }
-    }
-    close(pfd[0]);
-    int st = 0, reaped = 0;
-    while(mono_ms() < deadline){
-        pid_t w = waitpid(pid, &st, WNOHANG);
-        if(w == pid){ reaped = 1; break; }
-        if(w < 0 && errno != EINTR) break;
-        struct timespec ts = { 0, 10 * 1000 * 1000 };
-        nanosleep(&ts, NULL);
-    }
-    if(!reaped){
-        kill(-pid, SIGKILL); kill(pid, SIGKILL);
-        while(waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
-    }
-    if(*over) return 0;
-    if(!reaped) return -1;
-    return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
-}
 static int search(const na_job_t *j, int by_album, const char *country, char *url, int cap){
-    char a1[256], term[600], q[1800], cmd[2100];
+    char a1[256], term[600], q[1800], api[2100];
     first_artist(j->artist, a1, sizeof a1);
     snprintf(term, sizeof term, "%s %s", a1, by_album ? j->album : j->title);
     urlenc(term, q, sizeof q);
-    snprintf(cmd, sizeof cmd, "wget -qO- -T 8 -t 1 'https://itunes.apple.com/search?term=%s&media=music&entity=%s&limit=10&country=%s' 2>/dev/null",
+    snprintf(api, sizeof api, "https://itunes.apple.com/search?term=%s&media=music&entity=%s&limit=10&country=%s",
              q, by_album ? "album" : "song", country);
     url[0] = 0;
     char *resp = malloc(NETART_MAX_RESP + 1);
     if(!resp) return -1;
-    char *argv[] = { "/bin/sh", "-c", cmd, NULL };
     size_t n = 0; int over = 0;
-    int st = run_http(argv, (unsigned char *)resp, NETART_MAX_RESP, &n, &over, NETART_SEARCH_MS);
-    resp[n] = 0;
+    int st = http_get(api, resp, NETART_MAX_RESP, &n, &over, NETART_SEARCH_MS);
     if(st != 0 || n == 0 || over || !strstr(resp, "\"resultCount\"")){ free(resp); return -1; }
     const char *end = resp + n;
     for(const char *r = strstr(resp, "\"wrapperType\""); r && !url[0]; ){
@@ -289,15 +246,13 @@ static int enough_free(void){
     return statvfs(NETART_DIR, &sv) == 0 && (unsigned long long)sv.f_bavail * sv.f_frsize >= NETART_MIN_FREE;
 }
 static int download(const char *url, const char *hex){
-    char tmp[300], dst[300], cmd[800];
+    char tmp[300], dst[300];
     snprintf(tmp, sizeof tmp, "%s/%s.part", NETART_DIR, hex);
     snprintf(dst, sizeof dst, "%s/%s.jpg", NETART_DIR, hex);
-    snprintf(cmd, sizeof cmd, "wget -qO- -T 8 -t 1 '%s' 2>/dev/null", url);
     unsigned char *img = malloc(NETART_MAX_IMG + 1);
     if(!img) return -1;
-    char *argv[] = { "/bin/sh", "-c", cmd, NULL };
     size_t got = 0; int over = 0;
-    int rc = run_http(argv, img, NETART_MAX_IMG + 1, &got, &over, NETART_DL_MS);
+    int rc = http_get(url, (char *)img, NETART_MAX_IMG + 1, &got, &over, NETART_DL_MS);
     int ret;
     int pic = got >= 64 && ((img[0] == 0xFF && img[1] == 0xD8) || (img[0] == 0x89 && img[1] == 'P' && img[2] == 'N' && img[3] == 'G'));
     if(over) ret = 0;

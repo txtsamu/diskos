@@ -6,6 +6,7 @@
 #include "theme_kit.h"
 #include "config.h"
 #include "wifi.h"
+#include "http.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>
@@ -56,13 +57,14 @@ static void *weather_thread(void *arg)
     int fail = 1;
     char result[160] = {0};
     char line[256] = {0};
-    char cmd[320];
+    char url[320];
     if (g_loc[0])
-        snprintf(cmd, sizeof cmd, "wget -qO- -T 8 -t 1 'https://wttr.in/%s?format=%%t~%%C~%%l' 2>/dev/null", g_loc);
+        snprintf(url, sizeof url, "https://wttr.in/%s?format=%%t~%%C~%%l", g_loc);
     else
-        snprintf(cmd, sizeof cmd, "wget -qO- -T 8 -t 1 'https://wttr.in/?format=%%t~%%C~%%l' 2>/dev/null");
-    int got = ui_run_cap_bounded(cmd, line, sizeof line, 12000);
-    if (got <= 0) fprintf(stderr, "weather fetch failed\n");
+        snprintf(url, sizeof url, "https://wttr.in/?format=%%t~%%C~%%l");
+    size_t got = 0; int over = 0;
+    int rc = http_get(url, line, sizeof line, &got, &over, 12000);
+    if (rc != 0 || got == 0) fprintf(stderr, "weather fetch failed\n");
     if (line[0] && strchr(line, '~')) {
         char temp[32] = {0}, cond[128] = {0};
         char *t1 = strchr(line, '~');
