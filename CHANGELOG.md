@@ -10,6 +10,10 @@ Changes in this fork since 1.2.1. Flashed and checked on a Snowsky Disc running 
 
 ### Added
 
+- **Animated boot splash (`ui/splash.c`, `ui/splash_miku.c`, `ui/splash_miku.h`).** The drawn-disc intro is
+  replaced by a four-frame chibi Hatsune Miku animation on a seamless black background: 720 ms per cycle, a 250 ms
+  fade, and at least 1 s on screen. The frames are compiled into the binary as LVGL image descriptors, so the splash
+  reads no files at boot, and it closes as soon as the UI reports ready.
 - **USB Audio confirmation & charger guard (`ui/modes.c`):** Tapping **USB Audio** in Working Mode checks
   `vbus_external_input()` first; if a charger or computer is connected, a warning modal blocks the switch until unplugged.
   Otherwise, a confirmation modal (*Cancel* / *Switch*) reminds you to make sure an external USB DAC is connected before
@@ -46,6 +50,14 @@ Changes in this fork since 1.2.1. Flashed and checked on a Snowsky Disc running 
 
 ### Changed
 
+- **Faster startup and Working Mode settles (`ui/main.c`, `ui/modes.c`).** The deferred IPC connect retry now
+  starts at 250 ms and makes 40 quick attempts before backing off (it used to start at 1 s and double immediately),
+  and the boot-state poll runs every 100 ms (was 200 ms). A successful Working Mode switch holds its status line for
+  500 ms after the spinner closes; only a failure keeps it for 1.2 s.
+- **Terminal theme Now Playing header (`ui/theme_kits.c`, `ui/home.c`).** The top status line now shows the battery
+  level and a charge mark instead of "> playing" or "> paused"; the play/pause state stays on the transport button,
+  whose glyph is updated as before. The transport row uses uniform 56 x 44 boxes with the glyph vertically centred,
+  and the title block, seek bar, times and shortcuts moved up a few pixels to match.
 - **Online lookups now reuse HTTPS connections.** Cover art, lyrics, weather, the update check and OTA
   downloads use one in-process libcurl + mbedTLS stack instead of spawning `wget` per request. The
   build fetches pinned libcurl 8.11.1 and mbedTLS 3.6.2 tarballs, checks their SHA-256, and links
