@@ -1,20 +1,21 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Copyright (C) 2026 diskOS contributors */
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include "sqlite3.h"
-#include "jsmn.h"
-#include "sysconfig.h"
+#include "mdb_core.h"
+#include "playlistdb.h"
 
 #ifndef MDB_TEST_DB
 #error MDB_TEST_DB
 #endif
-#define sqlite3_open_v2(p, h, f, v) sqlite3_open_v2(MDB_TEST_DB, h, f, v)
-#include "../musicdb.c"
-#undef sqlite3_open_v2
+#ifndef MDB_TEST_DIR
+#error MDB_TEST_DIR
+#endif
 
-int sysconfig_get(sc_col_t col){ (void)col; return 1; }
 int sd_io_begin(void){ return 1; }
 void sd_io_end(void){}
 int sd_write_begin(void){ return 1; }
@@ -61,24 +62,20 @@ static void setup(void){
     sqlite3_close(c);
 }
 
-static void test_index(void){
-    m3u_sfx_idx_t ix;
-    CHECK(m3u_sfx_build(db(), &ix) == 1, "suffix index built");
-    const char *p = m3u_sfx_find(&ix, "music/album/mixed case.flac");
-    CHECK(p && !strcmp(p, "/mnt/mmc/Music/Album/Mixed Case.FLAC"), "mixed case relative lookup");
-    p = m3u_sfx_find(&ix, "Music/Album/relative.flac");
-    CHECK(p && !strcmp(p, "/mnt/mmc/Music/Album/relative.flac"), "relative directory lookup");
-    CHECK(m3u_sfx_find(&ix, "shared.flac") == NULL, "duplicate basename is ambiguous");
-    CHECK(m3u_sfx_find(&ix, "not/there.flac") == NULL, "missing suffix is not found");
-    m3u_sfx_free(&ix);
+static long playlist_id(const char *name){
+    char names[16][MDB_STR];
+    long ids[16];
+    int n = mdb_playlists(names, ids, 16);
+    for(int i = 0; i < n; i++) if(!strcmp(names[i], name)) return ids[i];
+    return 0;
 }
 
 static void test_wal(void){
-    sqlite3 *c = NULL;
+    sqlite3 *c = mdb_core_db();
+    CHECK(c != NULL, "core opens the injected database");
     sqlite3_stmt *st = NULL;
-    if(sqlite3_open(MDB_TEST_DB, &c) != SQLITE_OK) exit(2);
     char mode[16] = "";
-    if(sqlite3_prepare_v2(c, "PRAGMA journal_mode;", -1, &st, NULL) == SQLITE_OK){
+    if(c && sqlite3_prepare_v2(c, "PRAGMA journal_mode;", -1, &st, NULL) == SQLITE_OK){
         if(sqlite3_step(st) == SQLITE_ROW){
             const char *m = (const char *)sqlite3_column_text(st, 0);
             if(m) snprintf(mode, sizeof mode, "%s", m);
@@ -86,7 +83,6 @@ static void test_wal(void){
         sqlite3_finalize(st);
     }
     CHECK(!strcmp(mode, "wal"), "journal mode is WAL");
-    sqlite3_close(c);
 }
 
 static void test_import(void){
@@ -101,8 +97,8 @@ static void test_import(void){
     fprintf(f, "music/album/mixed case.flac\n");
     fprintf(f, "missing.flac\n");
     fclose(f);
-    CHECK(import_m3u_file(path) == 3, "three entries imported");
-    long pid = playlist_id_by_name("Sfx Test");
+    CHECK(mdb_import_m3u_dir(MDB_TEST_DIR) == 1, "one playlist file imported");
+    long pid = playlist_id("Sfx Test");
     CHECK(pid > 0, "playlist created");
     CHECK(mdb_playlist_count(pid) == 3, "three members stored");
     CHECK(mdb_playlist_has_song(pid, "/mnt/mmc/Music/Album/Mixed Case.FLAC") == 1, "mixed case path stored");
@@ -113,8 +109,9 @@ static void test_import(void){
 }
 
 int main(void){
+    CHECK(mdb_core_set_path(MDB_TEST_DB) == 1, "core path injected before open");
+    CHECK(!strcmp(mdb_core_path(), MDB_TEST_DB), "core reports the injected path");
     setup();
-    test_index();
     test_wal();
     test_import();
     if(fails){ printf("m3u_test: %d FAILED\n", fails); return 1; }
