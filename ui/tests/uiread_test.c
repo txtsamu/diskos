@@ -8,13 +8,12 @@
 #include "sqlite3.h"
 #include "jsmn.h"
 #include "sysconfig.h"
+#include "musicdb.h"
+#include "mdb_core.h"
 
 #ifndef UIREAD_DB
 #error UIREAD_DB
 #endif
-#define sqlite3_open_v2(p, h, f, v) sqlite3_open_v2(UIREAD_DB, h, f, v)
-#include "../musicdb.c"
-#undef sqlite3_open_v2
 
 int sysconfig_get(sc_col_t col){ (void)col; return 0; }
 int sd_io_begin(void){ return 1; }
@@ -72,25 +71,25 @@ static void test_good_read(void){
 
     int g[10], m = 0;
     CHECK(mdb_ui_read_begin() == 1, "begin succeeds on a readable database");
-    CHECK(sqlite3_get_autocommit(g_db) == 0, "snapshot holds a transaction while open");
+    CHECK(sqlite3_get_autocommit(mdb_core_db()) == 0, "snapshot holds a transaction while open");
     CHECK(mdb_get_peq(11, &m, g) == 1 && m == 2 && g[0] == 3 && g[9] == -2, "stored curve is read");
     CHECK(mdb_peq_is_graphic(11) == 1, "stored curve is graphic");
     CHECK(mdb_peq_is_graphic(12) == 0, "parametric slot is classified as parametric");
     CHECK(mdb_get_peq(15, &m, g) == 0, "absent slot is empty, not a failure");
     CHECK(mdb_ui_read_begin() == 1, "begin nests");
     mdb_ui_read_end();
-    CHECK(sqlite3_get_autocommit(g_db) == 0, "inner end keeps the snapshot");
+    CHECK(sqlite3_get_autocommit(mdb_core_db()) == 0, "inner end keeps the snapshot");
     mdb_ui_read_end();
-    CHECK(sqlite3_get_autocommit(g_db) == 1, "outer end releases the snapshot");
+    CHECK(sqlite3_get_autocommit(mdb_core_db()) == 1, "outer end releases the snapshot");
     mdb_ui_read_end();
-    CHECK(sqlite3_get_autocommit(g_db) == 1, "unbalanced end is harmless");
+    CHECK(sqlite3_get_autocommit(mdb_core_db()) == 1, "unbalanced end is harmless");
 }
 
 static void test_locked_db(void){
     sqlite3 *c = open_other();
     sql_exec(c, "BEGIN IMMEDIATE; UPDATE SONG SET PATH=PATH WHERE ID=(SELECT MIN(ID) FROM SONG);");
     CHECK(mdb_ui_read_begin() == 0, "begin fails while a writer holds the database");
-    CHECK(sqlite3_get_autocommit(g_db) == 1, "failed begin leaves no open transaction");
+    CHECK(sqlite3_get_autocommit(mdb_core_db()) == 1, "failed begin leaves no open transaction");
     sql_exec(c, "ROLLBACK;");
     sqlite3_close(c);
     CHECK(mdb_ui_read_begin() == 1, "begin succeeds again once the writer clears");
@@ -101,7 +100,7 @@ static void test_missing_tables(void){
     sqlite3 *c = open_other();
     sql_exec(c, "DROP TABLE SONG;");
     CHECK(mdb_ui_read_begin() == 0, "begin fails without the SONG table");
-    CHECK(sqlite3_get_autocommit(g_db) == 1, "failed probe leaves no open transaction");
+    CHECK(sqlite3_get_autocommit(mdb_core_db()) == 1, "failed probe leaves no open transaction");
     sql_exec(c, "CREATE TABLE SONG (ID INTEGER PRIMARY KEY, PATH TEXT);");
     sql_exec(c, "DROP TABLE PEQ;");
     int g[10], m = 0;
@@ -124,6 +123,7 @@ static void test_player_list_count(void){
 }
 
 int main(void){
+    if(mdb_core_set_path(UIREAD_DB) != 1) return 2;
     test_missing_db();
     test_good_read();
     test_locked_db();

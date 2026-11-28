@@ -176,8 +176,8 @@ scanner_test_FLAGS := -pthread
 scanner_test_PRE := mkdir -p $(TMP)/scanner_test/sdcard
 
 TESTS += m3u_test
-m3u_test_SRCS := m3u_test.c
-m3u_test_DEPS := ../musicdb.c ../musicdb.h ../sysconfig.h ../sdio.h
+m3u_test_SRCS := ../mdb_core.c ../playlistdb.c m3u_test.c
+m3u_test_DEPS := ../mdb_core.h ../playlistdb.h ../sqlite3.h ../sdio.h
 m3u_test_DEFS := -D_GNU_SOURCE -DMDB_TEST_DIR='"$(TMPABS)/m3u_test"' -DMDB_TEST_DB='"$(TMPABS)/m3u_test/song.db"'
 m3u_test_OBJS := sqlite3_host.o
 m3u_test_FLAGS := -pthread
@@ -219,11 +219,10 @@ transport_test_SRCS := ../transport.c ../bootstate.c transport_test.c
 transport_test_DEPS := ../transport.h ../ipc.h ../admit.h
 
 TESTS += uiread_test
-uiread_test_SRCS := uiread_test.c
-uiread_test_DEPS := ../musicdb.c ../musicdb.h ../sysconfig.h ../sdio.h
+uiread_test_SRCS := ../musicdb.c ../playlistdb.c ../mdb_core.c uiread_test.c
+uiread_test_DEPS := ../musicdb.h ../mdb_core.h ../playlistdb.h ../sysconfig.h ../sdio.h ../jsmn.h
 uiread_test_OBJS := sqlite3_host.o
 uiread_test_DEFS := -DUIREAD_DB='"$(TMP)/uiread_test/uiread.db"'
-uiread_test_FLAGS := -Wno-unused-function -Wno-unused-parameter -Wno-sign-compare -Wno-missing-field-initializers
 uiread_test_LIBS := -lm -pthread
 
 TESTS += vbus_test
@@ -231,6 +230,22 @@ vbus_test_SRCS := ../vbus.c vbus_test.c
 vbus_test_DEPS := ../vbus.h
 vbus_test_DEFS := -D_GNU_SOURCE -DVBUS_TEST_DIR='"$(TMP)/vbus_test/vbus"' -DVBUS_UDC_STATE_GLOB='"$(TMP)/vbus_test/vbus/*_state"'
 vbus_test_PRE := mkdir -p $(TMP)/vbus_test/vbus
+
+TESTS += mdb_core_test
+mdb_core_test_SRCS := ../mdb_core.c mdb_core_test.c
+mdb_core_test_DEPS := ../mdb_core.h ../sdio.h
+mdb_core_test_DEFS := -D_GNU_SOURCE -DMDB_CORE_TEST_DB='"$(TMPABS)/mdb_core_test/core.db"'
+mdb_core_test_OBJS := sqlite3_host.o
+mdb_core_test_FLAGS := -pthread
+mdb_core_test_PRE := mkdir -p $(TMP)/mdb_core_test
+
+TESTS += playlistdb_test
+playlistdb_test_SRCS := ../mdb_core.c ../playlistdb.c playlistdb_test.c
+playlistdb_test_DEPS := ../mdb_core.h ../playlistdb.h ../sqlite3.h ../sdio.h
+playlistdb_test_DEFS := -D_GNU_SOURCE -DPLDB_TEST_DIR='"$(TMPABS)/playlistdb_test"' -DPLDB_TEST_DB='"$(TMPABS)/playlistdb_test/song.db"'
+playlistdb_test_OBJS := sqlite3_host.o
+playlistdb_test_FLAGS := -pthread
+playlistdb_test_PRE := mkdir -p $(TMP)/playlistdb_test
 
 TESTS := $(sort $(TESTS))
 
