@@ -5,6 +5,7 @@
 #endif
 #include "restart.h"
 #include "cardclose.h"
+#include "musicdb.h"
 #include <sys/wait.h>
 #include <sys/mman.h>
 #include <fcntl.h>
@@ -73,16 +74,18 @@ static uint32_t cc_now(void){ return E->now(); }
 
 int restart_begin(restart_kind_t kind){
     if(g_state != RS_IDLE) return -1;
-    E->quiesce_begin();
-    E->stop_readers();
-    g_clock = E->save_clock();
-    if(g_clock < 0) g_clock = 0;
-    g_kind = kind;
     g_cc = (struct cardclose_ops){
         .drained = cc_drained, .sync_start = cc_sync_start, .sync_poll = cc_sync_poll,
         .sync_kill = cc_sync_kill, .unmount = cc_unmount, .now = cc_now,
     };
-    if(cardclose_begin(&g_cc) != 0) return -1;
+    int r = cardclose_begin(&g_cc);
+    if(r != 0) return r;
+    E->quiesce_begin();
+    E->stop_readers();
+    mdb_checkpoint();
+    g_clock = E->save_clock();
+    if(g_clock < 0) g_clock = 0;
+    g_kind = kind;
     g_state = RS_DRAINING;
     E->toast("Restarting...");
     return 0;

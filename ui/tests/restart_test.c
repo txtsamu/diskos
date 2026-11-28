@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Copyright (C) 2026 diskOS contributors */
 #include "restart.h"
+#include "cardclose.h"
+#include "musicdb.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -15,6 +17,7 @@ static int g_nspawn, g_ntoast;
 static char g_toast[8][96];
 static char g_order[8];
 static int g_norder;
+static int g_checkpoints, g_spawn_at_checkpoint, g_quiesced_at_checkpoint;
 static struct { pid_t pid; int running, status; } g_child;
 
 static void order(char c){
@@ -57,13 +60,31 @@ static const struct restart_env env = {
     .flash_arm = env_flash, .reboot = env_reboot, .unmount_card = env_unmount, .toast = env_toast,
 };
 
+static int g_foreign_kills;
+static int foreign_drained(void){ return 1; }
+static int foreign_sync_start(void){ return 0; }
+static int foreign_sync_poll(void){ return 0; }
+static void foreign_sync_kill(void){ g_foreign_kills++; }
+static uint32_t foreign_now(void){ return g_now; }
+static const struct cardclose_ops foreign_ops = {
+    .drained = foreign_drained, .sync_start = foreign_sync_start, .sync_poll = foreign_sync_poll,
+    .sync_kill = foreign_sync_kill, .unmount = NULL, .now = foreign_now,
+};
+
 static void setup(void){
+    cardclose_abort();
     g_now = 1000; g_drained = 0; g_quiesced = g_unqueued = g_stopped = g_killed = 0;
     g_flash_rc = 0; g_rebooted = 0; g_clock = 900;
     g_unmounted = 0; g_unmount_rc = 0;
     g_nspawn = g_ntoast = g_norder = 0; memset(g_order, 0, sizeof g_order);
+    g_checkpoints = g_spawn_at_checkpoint = g_quiesced_at_checkpoint = 0;
     memset(&g_child, 0, sizeof g_child);
     restart_set_env(&env);
+}
+void mdb_checkpoint(void){
+    g_checkpoints++;
+    g_spawn_at_checkpoint = g_nspawn;
+    g_quiesced_at_checkpoint = g_quiesced;
 }
 static void run(int ms){ for(int t = 0; t < ms; t += 100){ g_now += 100; restart_tick(); } }
 static int toasted(const char *s){ for(int i = 0; i < g_ntoast; i++) if(!strcmp(g_toast[i], s)) return 1; return 0; }
@@ -80,9 +101,24 @@ static void card_never_drains(void){
     assert(toasted("Couldn't restart - card busy, try again") && g_killed == 1);
 }
 
+static void begin_refused_while_another_machine_runs(void){
+    setup();
+    g_foreign_kills = 0;
+    assert(cardclose_begin(&foreign_ops) == 0);
+    assert(cardclose_tick() == CARD_CLOSE_SYNCING);
+    assert(restart_begin(RESTART_UI) == CARDCLOSE_BUSY);
+    assert(!restart_busy());
+    assert(g_quiesced == 0 && g_unqueued == 0 && g_stopped == 0 && g_killed == 0);
+    assert(g_checkpoints == 0 && g_nspawn == 0 && g_ntoast == 0 && !g_rebooted);
+    assert(g_foreign_kills == 0);
+    cardclose_abort();
+    assert(g_foreign_kills == 1);
+}
+
 static void drain_sync_and_reboot(void){
     setup(); g_drained = 1;
     assert(restart_begin(RESTART_UI) == 0);
+    assert(g_checkpoints == 1 && g_spawn_at_checkpoint == 0 && g_quiesced_at_checkpoint == 1);
     restart_tick();
     assert(g_nspawn == 1 && !strcmp(g_spawned[0], "sync") && restart_busy());
     assert(g_unmounted == 0);
@@ -158,6 +194,7 @@ static void unmount_failure_still_reboots(void){
 
 int main(void){
     card_never_drains();
+    begin_refused_while_another_machine_runs();
     drain_sync_and_reboot();
     sync_failure_stops_the_restart();
     sync_timeout_stops_the_restart();

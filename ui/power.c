@@ -95,12 +95,13 @@ int power_shutdown_begin(const power_ops_t *o){
     if(!o || !o->quiesce_begin || !o->drained || !o->quiesce_end || !o->sync_start || !o->sync_poll || !o->sync_kill ||
        !o->send || !o->now_ms || !o->toast) return -1;
     g_pw.ops = *o;
-    g_pw.ops.quiesce_begin(g_pw.ops.ctx);
     g_pw.cc = (struct cardclose_ops){
         .drained = pw_cc_drained, .sync_start = pw_cc_sync_start, .sync_poll = pw_cc_sync_poll,
         .sync_kill = pw_cc_sync_kill, .unmount = pw_cc_unmount, .now = pw_cc_now,
     };
-    if(cardclose_begin(&g_pw.cc) != 0) return -1;
+    int r = cardclose_begin(&g_pw.cc);
+    if(r != 0) return r;
+    g_pw.ops.quiesce_begin(g_pw.ops.ctx);
     g_pw.phase = PW_DRAIN;
     g_pw.t0 = g_pw.ops.now_ms(g_pw.ops.ctx);
     g_pw.ops.toast(g_pw.ops.ctx, "Shutting down...");
@@ -227,11 +228,12 @@ static int  real_unmount(void *c){ (void)c; return card_unmount(); }
 int power_shutdown_request(void){
     if(!power_supported()){ ui_toast("Not available on this firmware"); return -1; }
     if(power_shutdown_phase() == PW_PROTECTED){ ui_toast("Shutdown didn't complete - restart the Disc to use the card"); return -1; }
-    mdb_checkpoint();
     ui_timekeep_save_now();
     power_ops_t o = { real_quiesce_begin, real_drained, real_quiesce_end, real_sync_start, real_sync_poll, real_sync_kill,
                       real_send, real_now, real_toast, real_unmount, NULL };
-    return power_shutdown_begin(&o);
+    int r = power_shutdown_begin(&o);
+    if(r == 0) mdb_checkpoint();
+    return r;
 }
 
 static int read_temp_tenths(int *out){

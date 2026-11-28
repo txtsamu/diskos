@@ -7,6 +7,7 @@
 
 #define CARDCLOSE_DRAIN_MS 10000u
 #define CARDCLOSE_SYNC_MS  15000u
+#define CARDCLOSE_BUSY     1
 
 typedef enum {
     CARD_CLOSE_OFF = 0,

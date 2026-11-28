@@ -7,9 +7,12 @@ static cardclose_phase_t g_cc;
 static uint32_t g_t0;
 
 static uint32_t cc_elapsed(void){ return E->now() - g_t0; }
+static int cc_active(void){ return g_cc == CARD_CLOSE_DRAINING || g_cc == CARD_CLOSE_SYNCING; }
 
 int cardclose_begin(const struct cardclose_ops *ops){
     if(!ops || !ops->drained || !ops->sync_start || !ops->sync_poll || !ops->sync_kill || !ops->now) return -1;
+    if(cc_active()) return CARDCLOSE_BUSY;
+    if(g_cc != CARD_CLOSE_OFF) E->sync_kill();
     E = ops;
     g_cc = CARD_CLOSE_DRAINING;
     g_t0 = E->now();

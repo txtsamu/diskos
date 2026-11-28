@@ -11,6 +11,8 @@ static int      g_drain;
 static int      g_poll;
 static int      g_start_rc;
 static int      g_kills;
+static int      g_qbeg;
+static int      g_qend;
 static int      g_unmount_rc;
 static int      g_unmounted;
 static int      g_nsend;
@@ -24,9 +26,9 @@ static void order(char c){
     g_order[g_norder++] = c;
     g_order[g_norder] = 0;
 }
-static void fake_quiesce_begin(void *c){ (void)c; }
+static void fake_quiesce_begin(void *c){ (void)c; g_qbeg++; }
 static int  fake_drained(void *c){ (void)c; return g_drain; }
-static void fake_quiesce_end(void *c){ (void)c; }
+static void fake_quiesce_end(void *c){ (void)c; g_qend++; }
 static int  fake_sync_start(void *c){ (void)c; return g_start_rc; }
 static int  fake_sync_poll(void *c){ (void)c; return g_poll; }
 static void fake_sync_kill(void *c){ (void)c; g_kills++; }
@@ -54,11 +56,13 @@ static const power_ops_t ops_without_unmount = {
 };
 
 static void reset(void){
+    cardclose_abort();
     g_now = 1000;
     g_drain = 1;
     g_poll = 1;
     g_start_rc = 0;
     g_kills = 0;
+    g_qbeg = g_qend = 0;
     g_unmount_rc = 0;
     g_unmounted = g_nsend = g_ntoast = g_norder = 0;
     memset(g_order, 0, sizeof g_order);
@@ -169,6 +173,30 @@ static void sync_spawn_failure_bails_out(void){
     assert(g_unmounted == 0 && g_nsend == 0 && g_kills == 0 && g_ntoast == 1);
 }
 
+static int      g_foreign_kills;
+static int      foreign_drained(void){ return 1; }
+static int      foreign_sync_start(void){ return 0; }
+static int      foreign_sync_poll(void){ return 0; }
+static void     foreign_sync_kill(void){ g_foreign_kills++; }
+static uint32_t foreign_now(void){ return g_now; }
+static const struct cardclose_ops foreign_ops = {
+    .drained = foreign_drained, .sync_start = foreign_sync_start, .sync_poll = foreign_sync_poll,
+    .sync_kill = foreign_sync_kill, .unmount = NULL, .now = foreign_now,
+};
+
+static void begin_refused_while_another_machine_runs(void){
+    reset();
+    g_foreign_kills = 0;
+    assert(cardclose_begin(&foreign_ops) == 0);
+    assert(cardclose_tick() == CARD_CLOSE_SYNCING);
+    assert(power_shutdown_begin(&ops_with_unmount) == CARDCLOSE_BUSY);
+    assert(power_shutdown_phase() == PW_OFF);
+    assert(g_qbeg == 0 && g_qend == 0 && g_ntoast == 0 && g_nsend == 0);
+    assert(g_foreign_kills == 0);
+    cardclose_abort();
+    assert(g_foreign_kills == 1);
+}
+
 int main(void){
     failed_sync_does_not_unmount();
     sync_success_unmounts_before_send();
@@ -177,6 +205,7 @@ int main(void){
     drain_timeout_waits_the_unified_deadline();
     sync_timeout_kills_the_child();
     sync_spawn_failure_bails_out();
+    begin_refused_while_another_machine_runs();
     puts("power_test: ok");
     return 0;
 }
