@@ -465,11 +465,9 @@ static int wifisup_env_ipv4(void){
     return ((struct sockaddr_in *)&req.ifr_addr)->sin_addr.s_addr != 0;
 }
 static pid_t wifisup_env_event_spawn(const char *path){
-    char cmd[512];
-    snprintf(cmd, sizeof cmd, "exec /usr/sbin/wpa_cli -i wlan0 -a '%s' >/dev/null 2>&1", path);
-    char *argv[] = { "/bin/sh", "-c", cmd, NULL };
+    char *argv[] = { "/usr/sbin/wpa_cli", "wpa_cli", "-i", "wlan0", "-a", (char *)path, NULL };
     pid_t pid;
-    return command_spawn(&pid, argv) == 0 ? pid : -1;
+    return command_spawn_lifetime(&pid, argv) == 0 ? pid : -1;
 }
 static int wifisup_env_event_poll(pid_t pid){ return command_poll(pid, NULL); }
 static void wifisup_env_event_abort(pid_t pid){ kill(pid, SIGTERM); }

@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <pthread.h>
 #include <poll.h>
+#include <sys/prctl.h>
 extern char **environ;
 
 #define COMMAND_REAP_MAX 16
@@ -59,6 +60,24 @@ static int spawn_at(pid_t *pid, char *const argv[], int out_fd, int err_fd, int 
 
 int command_spawn(pid_t *pid, char *const argv[]){ return spawn_at(pid, argv, -1, -1, -1); }
 int command_spawn_io(pid_t *pid, char *const argv[], int out_fd, int pass_fd){ return spawn_at(pid, argv, out_fd, -1, pass_fd); }
+
+int command_spawn_lifetime(pid_t *pid, char *const argv[]){
+    pid_t owner = getpid();
+    pid_t p = fork();
+    if(p < 0) return errno;
+    if(p == 0){
+        if(prctl(PR_SET_PDEATHSIG, SIGTERM) || getppid() != owner) _exit(127);
+        setpgid(0, 0);
+        int fd = open("/dev/null", O_RDWR);
+        if(fd >= 0){ dup2(fd, 0); dup2(fd, 1); dup2(fd, 2); if(fd > 2) close(fd); }
+        for(int x = 3; x < 1024; x++) close(x);
+        execvp(argv[0], argv);
+        _exit(127);
+    }
+    setpgid(p, p);
+    if(pid) *pid = p;
+    return 0;
+}
 
 static int reap_once(pid_t pid){
     int status;

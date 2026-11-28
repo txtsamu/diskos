@@ -17,6 +17,7 @@ typedef struct {
 
 int command_spawn(pid_t *pid, char *const argv[]);
 int command_spawn_io(pid_t *pid, char *const argv[], int out_fd, int pass_fd);
+int command_spawn_lifetime(pid_t *pid, char *const argv[]);
 int command_wait(char *const argv[], int timeout_ms);
 int command_run(char *const argv[], int timeout_ms);
 int command_capture(char *const argv[], char *out, size_t cap, size_t *len, int *truncated, int timeout_ms, int merge_err);

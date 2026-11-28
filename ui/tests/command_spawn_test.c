@@ -159,6 +159,31 @@ static void fd_hygiene(void){
     CHECK(!strcmp(out, "3 "), "the extra descriptor is fd 3 and nothing else");
 }
 
+static void lifetime(void){
+    pid_t pid = 0;
+    char *ok[] = { "/bin/sh", "-c", "exit 7", NULL };
+    CHECK(command_spawn_lifetime(&pid, ok) == 0 && pid > 0, "lifetime spawn starts a child");
+    int status = 0, reaped = 0;
+    for(int i = 0; i < 200; i++){
+        if(command_poll(pid, &status) == 1){ reaped = 1; break; }
+        usleep(10000);
+    }
+    CHECK(reaped && WIFEXITED(status) && WEXITSTATUS(status) == 7,
+          "lifetime child keeps its own exit code");
+
+    char *hang[] = { "/bin/sh", "-c", "sleep 30", NULL };
+    pid = 0;
+    CHECK(command_spawn_lifetime(&pid, hang) == 0 && pid > 0, "lifetime spawn starts a sleeper");
+    command_abort(pid);
+    int gone = 0;
+    for(int i = 0; i < 100 && !gone; i++){
+        command_reap_sweep();
+        gone = kill(pid, 0) != 0 && errno == ESRCH;
+        if(!gone) usleep(10000);
+    }
+    CHECK(gone, "aborting a lifetime child leaves no process");
+}
+
 int main(void){
     exit_codes();
     capture();
@@ -166,6 +191,7 @@ int main(void){
     abort_process_group();
     reaper_collects();
     fd_hygiene();
+    lifetime();
     if(fails){ printf("FAIL (%d failures)\n", fails); return 1; }
     puts("PASS (0 failures)");
     return 0;
