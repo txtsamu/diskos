@@ -67,13 +67,15 @@ void splash_start(void){
     lv_obj_set_size(g_sp.root, 360, 360);
     lv_obj_center(g_sp.root);
     lv_obj_set_style_radius(g_sp.root, 0, 0);
-    lv_obj_set_style_bg_color(g_sp.root, TC(FIXED_SPLASH_BG), 0);
+    lv_obj_set_style_bg_color(g_sp.root, TC(SCRIM), 0);
     lv_obj_set_style_bg_opa(g_sp.root, LV_OPA_COVER, 0);
     lv_obj_remove_flag(g_sp.root, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(g_sp.root, LV_OBJ_FLAG_CLICKABLE);
 
     g_sp.anim = lv_animimg_create(g_sp.root);
     kit_keep(g_sp.anim);
+    lv_obj_set_style_bg_opa(g_sp.anim, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(g_sp.anim, 0, 0);
     lv_obj_center(g_sp.anim);
     lv_animimg_set_src(g_sp.anim, (const void **)splash_miku_frames, SPLASH_MIKU_FRAMES);
     lv_animimg_set_duration(g_sp.anim, SP_CYCLE_MS);

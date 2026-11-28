@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <math.h>
 #include "theme_fonts.h"
+#include <stdio.h>
 
 lv_obj_t *kit_edge_header(lv_obj_t *root, const char *title, lv_event_cb_t back_cb);
 int ui_screen_backlight_on(void);
@@ -779,31 +780,47 @@ static void term_home(const home_parts_t *p){
     lv_obj_set_style_text_font(p->hint, TF(UI_14), 0);
 }
 static lv_obj_t *g_term_state;
+static int g_term_batt_pct = -1, g_term_batt_chg;
+static void term_batt_paint(void){
+    if(!g_term_state || !lv_obj_is_valid(g_term_state)) return;
+    const int b = g_term_batt_pct;
+    const char *bs = b >= 90 ? LV_SYMBOL_BATTERY_FULL : b >= 65 ? LV_SYMBOL_BATTERY_3 :
+                     b >= 40 ? LV_SYMBOL_BATTERY_2 : b >= 15 ? LV_SYMBOL_BATTERY_1 : LV_SYMBOL_BATTERY_EMPTY;
+    char buf[40];
+    if(b < 0) buf[0] = 0;
+    else snprintf(buf, sizeof buf, "%s %d%%%s", bs, b, g_term_batt_chg ? " " LV_SYMBOL_CHARGE : "");
+    if(strcmp(lv_label_get_text(g_term_state), buf)) lv_label_set_text(g_term_state, buf);
+}
+void theme_kits_set_battery(int batt, int charging){
+    g_term_batt_pct = batt; g_term_batt_chg = charging;
+    term_batt_paint();
+}
 static void term_np_state(int playing, int have_track){
-    if(!g_term_state) return;
-    const char *t = !have_track ? "> no track" : playing ? "> playing" : "> paused";
-    if(strcmp(lv_label_get_text(g_term_state), t)) lv_label_set_text(g_term_state, t);
+    (void)playing; (void)have_track;
 }
 static void term_np(const np_parts_t *p){
     own_backgrounds();
     lv_obj_add_flag(p->ring, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(p->cover, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(p->backdrop, LV_OBJ_FLAG_HIDDEN);
-    g_term_state = term_text(p->root, "> playing", TC(TEXT_MUTED), 60, 52);
+    g_term_state = term_text(p->root, "", TC(TEXT_SECONDARY), 0, 42);
+    lv_obj_set_width(g_term_state, 360);
+    lv_obj_set_style_text_align(g_term_state, LV_TEXT_ALIGN_CENTER, 0);
+    term_batt_paint();
     static const char *const K[3] = { "title", "artist", "album" };
     lv_obj_t *v[3] = { p->title, p->artist, p->album };
     for(int i = 0; i < 3; i++){
-        term_text(p->root, K[i], TC(TEXT_MUTED), 60, 80 + i * 24);
+        term_text(p->root, K[i], TC(TEXT_MUTED), 58, 76 + i * 25);
         lv_obj_set_style_text_align(v[i], LV_TEXT_ALIGN_LEFT, 0);
-        lv_obj_set_width(v[i], 176);
+        lv_obj_set_width(v[i], 184);
         int kh = lv_font_get_line_height(TF(UI_14)), vh = lv_font_get_line_height(i ? TF(USER_14) : TF(USER_16));
-        lv_obj_align(v[i], LV_ALIGN_TOP_LEFT, 124, 80 + i * 24 + kh - vh);
+        lv_obj_align(v[i], LV_ALIGN_TOP_LEFT, 122, 76 + i * 25 + kh - vh);
         lv_obj_set_style_text_font(v[i], i ? TF(USER_14) : TF(USER_16), 0);
         lv_obj_set_style_text_color(v[i], i ? TC(TEXT_SECONDARY) : TC(TEXT_PRIMARY), 0);
     }
     lv_obj_t *bar = lv_bar_create(p->root);
     lv_obj_set_size(bar, 240, 14);
-    lv_obj_align(bar, LV_ALIGN_TOP_MID, 0, 164);
+    lv_obj_align(bar, LV_ALIGN_TOP_MID, 0, 162);
     lv_obj_set_style_radius(bar, 0, LV_PART_MAIN);
     lv_obj_set_style_radius(bar, 0, LV_PART_INDICATOR);
     lv_obj_set_style_bg_color(bar, TC(SURFACE_SELECTED), LV_PART_MAIN);
@@ -814,12 +831,14 @@ static void term_np(const np_parts_t *p){
     lv_obj_set_style_bg_color(bar, TC(ACCENT_PRIMARY), LV_PART_INDICATOR);
     lv_obj_clear_flag(bar, LV_OBJ_FLAG_CLICKABLE);
     ui_np_seek_line(bar);
-    lv_obj_align(p->elapsed, LV_ALIGN_TOP_LEFT, 60, 184);
+    lv_obj_align(p->elapsed, LV_ALIGN_TOP_LEFT, 60, 182);
     lv_obj_set_style_text_align(p->elapsed, LV_TEXT_ALIGN_LEFT, 0);
-    lv_obj_align(p->remain, LV_ALIGN_TOP_RIGHT, -60, 184);
+    lv_obj_align(p->remain, LV_ALIGN_TOP_RIGHT, -60, 182);
     lv_obj_set_style_text_align(p->remain, LV_TEXT_ALIGN_RIGHT, 0);
     lv_obj_add_flag(p->sep, LV_OBJ_FLAG_HIDDEN);
     lv_obj_t *tr[3] = { p->prev, p->pp, p->next };
+    int tr_pt = (44 - 2 - lv_font_get_line_height(TF(UI_20))) / 2;
+    if(tr_pt < 0) tr_pt = 0;
     for(int i = 0; i < 3; i++){
         lv_obj_set_style_text_font(tr[i], TF(UI_20), 0);
         lv_obj_set_style_text_color(tr[i], TC(TEXT_PRIMARY), 0);
@@ -828,20 +847,20 @@ static void term_np(const np_parts_t *p){
         lv_obj_set_style_border_width(tr[i], 1, 0);
         lv_obj_set_style_border_color(tr[i], i == 1 ? TC(ACCENT_PRIMARY) : TC(TEXT_SECONDARY), 0);
         lv_obj_set_style_border_opa(tr[i], LV_OPA_COVER, 0);
-        lv_obj_set_style_pad_hor(tr[i], 14, 0);
-        lv_obj_set_style_pad_ver(tr[i], 8, 0);
-        lv_obj_set_size(tr[i], 56, LV_SIZE_CONTENT);
-        lv_obj_set_style_text_align(tr[i], LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_pad_hor(tr[i], 0, 0);
-        lv_obj_align(tr[i], LV_ALIGN_TOP_MID, (i - 1) * 70, 216);
+        lv_obj_set_style_pad_top(tr[i], tr_pt, 0);
+        lv_obj_set_style_pad_bottom(tr[i], 0, 0);
+        lv_obj_set_size(tr[i], 56, 44);
+        lv_obj_set_style_text_align(tr[i], LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_align(tr[i], LV_ALIGN_TOP_MID, (i - 1) * 70, 214);
         lv_obj_set_ext_click_area(tr[i], 4);
     }
     lv_obj_set_style_text_color(p->pp, TC(ACCENT_PRIMARY), 0);
     lv_obj_t *k[3] = { p->mode, p->fav, p->sleep };
     for(int i = 0; i < 3; i++){ lv_obj_set_size(k[i], 50, 40); term_key(k[i]); lv_obj_set_ext_click_area(k[i], 4); }
-    lv_obj_align(p->mode, LV_ALIGN_TOP_MID, -32, 272);
-    lv_obj_align(p->fav, LV_ALIGN_TOP_MID, 32, 272);
-    lv_obj_align(p->sleep, LV_ALIGN_TOP_MID, 32, 272);
+    lv_obj_align(p->mode, LV_ALIGN_TOP_MID, -32, 270);
+    lv_obj_align(p->fav, LV_ALIGN_TOP_MID, 32, 270);
+    lv_obj_align(p->sleep, LV_ALIGN_TOP_MID, 32, 270);
 }
 static void term_qs(const qs_parts_t *p){
     lv_obj_t *prompt = term_text(p->root, "$ quick", TC(TEXT_SECONDARY), 0, 26);

@@ -102,4 +102,5 @@ typedef struct theme_kit {
 const theme_kit_t *theme_kit(void);
 extern const theme_kit_t theme_kit_default;
 const theme_kit_t *theme_kit_for_active(void);
+void theme_kits_set_battery(int batt, int charging);
 #endif
