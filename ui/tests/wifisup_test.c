@@ -47,6 +47,7 @@ static int g_scan_fill_calls, g_info_refresh_calls;
 static char g_toast[96];
 static int g_status_calls;
 static uint32_t g_status_at[256];
+static int g_event_spawn_calls;
 
 static uint32_t f_now(void){ return g_now; }
 static uint32_t f_inactive(void){ return g_now - g_input_at; }
@@ -102,7 +103,7 @@ static int f_signal(pid_t pid, int sig){
     g_sig_pid[g_sig_n] = (int)pid; g_sig_num[g_sig_n] = sig; g_sig_n++;
     return 0;
 }
-static pid_t f_event_spawn(const char *path){ (void)path; return 0; }
+static pid_t f_event_spawn(const char *path){ (void)path; g_event_spawn_calls++; return 0; }
 static int f_event_poll(pid_t pid){ (void)pid; return 1; }
 static void f_event_abort(pid_t pid){ (void)pid; }
 static void f_toast(const char *msg){ snprintf(g_toast, sizeof g_toast, "%s", msg); }
@@ -194,6 +195,7 @@ static void setup(void){
     g_radio_on = 0; g_run_n = 0; g_radio_up_calls = 0; g_radio_up_absent = -2;
     g_radio_down_calls = 0; g_ip = 0; g_sig_n = 0;
     g_scan_fill_calls = g_info_refresh_calls = 0; g_toast[0] = 0; g_status_calls = 0;
+    g_event_spawn_calls = 0;
     wifisup_reset();
     wifisup_set_env(&env);
 }
@@ -313,6 +315,95 @@ static void disconnected_during_release_fails(void){
     assert(wifisup_lease_phase() == WIFISUP_LEASE_FAILED);
 }
 
+static void enter_release_failure(void){
+    settle_boot_ready();
+    set_status_ready(1, "Other");
+    g_now += 10;
+    wifisup_step();
+    assert(wifisup_lease_phase() == WIFISUP_LEASE_RELEASE);
+    snprintf(g_status, sizeof g_status, "wpa_state=DISCONNECTED\n");
+    g_now += 10;
+    wifisup_event("wlan0: CTRL-EVENT-DISCONNECTED bssid=00:11 reason=3\n");
+    assert(wifisup_lease_phase() == WIFISUP_LEASE_FAILED);
+}
+
+static int status_calls_since(int base){ return g_status_calls - base; }
+
+static void failed_state_backs_off_status_captures(void){
+    setup();
+    enter_release_failure();
+    int base = g_status_calls;
+    uint32_t start = g_now;
+    for(int i = 1; i <= 300; i++){ g_now = start + (uint32_t)i * 100; wifisup_supervise(); }
+    int calls = status_calls_since(base);
+    assert(calls >= 3 && calls <= 6);
+}
+
+static void intent_bump_restores_failed_retry(void){
+    setup();
+    enter_release_failure();
+    uint32_t start = g_now;
+    for(int i = 1; i <= 400; i++){ g_now = start + (uint32_t)i * 100; wifisup_step(); }
+    int base = g_status_calls;
+    g_now += 100;
+    wifisup_intent_bump();
+    g_now += 100;
+    wifisup_step();
+    assert(status_calls_since(base) == 1);
+}
+
+static void ready_transition_resets_failed_backoff(void){
+    setup();
+    settle_boot_ready();
+    set_status_ready(1, "Other");
+    g_now += 10;
+    wifisup_step();
+    assert(wifisup_lease_phase() == WIFISUP_LEASE_RELEASE);
+    g_ip = 0;
+    g_now += 10;
+    wifisup_step();
+    assert(wifisup_lease_phase() == WIFISUP_LEASE_ACQUIRE);
+    snprintf(g_status, sizeof g_status, "wpa_state=DISCONNECTED\n");
+    g_now += 10;
+    wifisup_event("wlan0: CTRL-EVENT-DISCONNECTED bssid=00:11 reason=3\n");
+    assert(wifisup_lease_phase() == WIFISUP_LEASE_FAILED);
+    uint32_t start = g_now;
+    for(int i = 1; i <= 200; i++){ g_now = start + (uint32_t)i * 100; wifisup_step(); }
+    set_status_ready(1, "Other");
+    g_ip = 1;
+    g_now += 100;
+    wifisup_event("wlan0: CTRL-EVENT-CONNECTED bssid=00:11\n");
+    assert(wifisup_lease_phase() == WIFISUP_LEASE_READY);
+    g_ip = 0;
+    g_now += 100;
+    wifisup_step();
+    assert(wifisup_lease_phase() == WIFISUP_LEASE_FAILED);
+    int base = g_status_calls;
+    uint32_t failed_at = g_now;
+    for(int i = 1; i <= 20 && g_status_calls == base; i++){
+        g_now = failed_at + (uint32_t)i * 100;
+        wifisup_step();
+    }
+    assert(g_status_calls > base);
+    assert(g_now - failed_at <= 1500);
+}
+
+static void event_listener_respawn_backs_off(void){
+    setup();
+    g_ip = 0; g_radio_on = 1; g_screen_id = 16; g_screen_kind = WIFISUP_SCREEN_WIFI;
+    snprintf(g_status, sizeof g_status, "wpa_state=SCANNING\n");
+    wifisup_step();
+    set_status_ready(0, "Home");
+    g_now += 200;
+    wifisup_step();
+    assert(wifisup_lease_phase() == WIFISUP_LEASE_ACQUIRE);
+    int base = g_event_spawn_calls;
+    uint32_t start = g_now;
+    for(int i = 1; i <= 120; i++){ g_now = start + (uint32_t)i * 100; wifisup_step(); }
+    int spawns = g_event_spawn_calls - base;
+    assert(spawns >= 2 && spawns <= 6);
+}
+
 static void bluetooth_priority_keeps_radio_down(void){
     setup();
     g_arb = 1; g_gen = 1; g_rx = 0;
@@ -360,6 +451,10 @@ int main(void){
     none_fast_polls_and_backs_off_to_four_seconds();
     disconnected_fails_and_connected_retries();
     disconnected_during_release_fails();
+    failed_state_backs_off_status_captures();
+    intent_bump_restores_failed_retry();
+    ready_transition_resets_failed_backoff();
+    event_listener_respawn_backs_off();
     bluetooth_priority_keeps_radio_down();
     bluetooth_off_lets_radio_come_up();
     connectivity_needs_ready_and_matching_identity();

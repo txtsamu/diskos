@@ -1147,7 +1147,11 @@ int ui_theme_reload(const char *screen){
     return -1;
 }
 static void pdbg_boot_cb(lv_timer_t *t){ (void)t; debug_boot_restore(); }
-static void command_reap_tick(lv_timer_t *t){ (void)t; command_reap_sweep(); }
+static void command_reap_tick(lv_timer_t *t){
+    (void)t;
+    command_reap_sweep();
+    if(g_wifi_up_pid > 0 && command_poll(g_wifi_up_pid, NULL) != 0) g_wifi_up_pid = 0;
+}
 int main(int argc, char **argv){
     { struct sigaction al; memset(&al,0,sizeof al);
       al.sa_handler = boot_alarm_handler; sigemptyset(&al.sa_mask); al.sa_flags = 0;
