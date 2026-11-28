@@ -854,9 +854,9 @@ static void status_reports_the_transaction_and_the_landed_mode(void){
     assert(ui_set_source_mode(SRCSWITCH_MODE_USB_DAC) == 0);
     srcswitch_status_t st = srcswitch_status();
     assert(st.state != SRCSWITCH_STATE_IDLE && st.from == 0 && st.to == 1 && !st.failed);
-    run(1000);
+    run(300);
     assert(srcswitch_status().state == SRCSWITCH_STATE_SETTLING);
-    run(2400);
+    run(300);
     st = srcswitch_status();
     assert(st.state == SRCSWITCH_STATE_IDLE && !st.failed && st.mode == 1 && !toasted("Mode didn't switch"));
 }

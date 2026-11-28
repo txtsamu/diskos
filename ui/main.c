@@ -919,15 +919,18 @@ static void advance_probe_tick(int visible){
 static int run_bounded(char *const argv[], int timeout_ms);
 
 static void ipc_connect_retry_cb(lv_timer_t *t){
-    static uint32_t backoff_ms = 1000;
+    static uint32_t backoff_ms = 250;
+    static int fast_tries = 0;
     if(ipc_start()==0){
-        backoff_ms = 1000;
+        backoff_ms = 250;
+        fast_tries = 0;
         fprintf(stderr,"ipc connected (deferred)\n"); fflush(stderr);
         ipc_send_probe("02020008");
         lv_timer_del(t);
         return;
     }
-    backoff_ms = backoff_ms < 15000u ? backoff_ms * 2u : 30000u;
+    if(++fast_tries < 40) return;
+    backoff_ms = backoff_ms < 1000u ? 1000u : (backoff_ms < 15000u ? backoff_ms * 2u : 30000u);
     lv_timer_set_period(t, backoff_ms);
 }
 
@@ -1453,13 +1456,13 @@ int main(int argc, char **argv){
         lv_timer_create(boot_autoplay_pause_cb, 500, NULL);
     if(ipc_start()!=0){
         fprintf(stderr,"ipc not ready, retrying in background\n"); fflush(stderr);
-        lv_timer_create(ipc_connect_retry_cb, 1000, NULL);
+        lv_timer_create(ipc_connect_retry_cb, 250, NULL);
     }
     ipc_send_probe("02020008");
     if(session_entry() != SESSION_RELAUNCH){
         bootstate_start(&g_bootstate_env);
         bootstate_tick();
-        if(bootstate_starting()) lv_timer_create(bootstate_tick_cb, 200, NULL);
+        if(bootstate_starting()) lv_timer_create(bootstate_tick_cb, 100, NULL);
     }
     lv_timer_t *sync_t = lv_timer_create(state_sync_retry_cb, 2000, NULL);
     lv_timer_set_repeat_count(sync_t, 5);

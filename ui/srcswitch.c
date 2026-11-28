@@ -46,8 +46,10 @@ static struct { tm_t tm; int mode; uint32_t t0; } g_leave;
 static struct { tm_t tm; int mode; uint32_t t0; } g_pend;
 static int g_sd_target = -1;
 
-#define TX_SETTLE_MS 3200
-#define REAPPLY_MS   2000
+#define TX_SETTLE_MS      3200
+#define TX_FAST_SETTLE_MS 500
+#define TX_BT_SETTLE_MS   1800
+#define REAPPLY_MS        2000
 static struct {
     int active, from, to, failed;
     int mode;
@@ -225,15 +227,27 @@ srcswitch_status_t srcswitch_status(void){
 static void tx_tick(void){
     if(!g_tx.active) return;
     if(switch_in_progress() || g_pend.tm.on) return;
-    if(elapsed(g_tx.started_at) < TX_SETTLE_MS) return;
+    uint32_t dt = elapsed(g_tx.started_at);
+    int is_overlay = g_tx.to == SRCSWITCH_MODE_USB_DEBUG || g_tx.to == SRCSWITCH_MODE_USB_AUDIO;
+    int is_detectable = g_tx.to == SRCSWITCH_MODE_LOCAL || g_tx.to == SRCSWITCH_MODE_USB_DAC || g_tx.to == SRCSWITCH_MODE_USB_STORAGE;
     int observed = g_tx.to;
-    if(g_tx.to == SRCSWITCH_MODE_USB_DEBUG || g_tx.to == SRCSWITCH_MODE_USB_AUDIO)
+    if(is_overlay){
+        if(dt < TX_FAST_SETTLE_MS) return;
         observed = session_source_mode();
-    else if((g_tx.to == SRCSWITCH_MODE_LOCAL || g_tx.to == SRCSWITCH_MODE_USB_DAC || g_tx.to == SRCSWITCH_MODE_USB_STORAGE) && E->detected_mode)
-        observed = E->detected_mode();
+    } else if(is_detectable){
+        if(E->detected_mode){
+            observed = E->detected_mode();
+            if(dt < TX_FAST_SETTLE_MS) return;
+            if(observed != g_tx.to && dt < TX_SETTLE_MS) return;
+        } else if(dt < TX_SETTLE_MS){
+            return;
+        }
+    } else if(dt < TX_BT_SETTLE_MS){
+        return;
+    }
     g_tx.active = 0;
     g_tx.mode = observed;
-    if((g_tx.to == SRCSWITCH_MODE_LOCAL || g_tx.to == SRCSWITCH_MODE_USB_DAC || g_tx.to == SRCSWITCH_MODE_USB_STORAGE) && observed != g_tx.to){
+    if(is_detectable && observed != g_tx.to){
         g_tx.failed = 1;
         g_tx.reason = "Mode didn't switch";
         E->toast(g_tx.reason);

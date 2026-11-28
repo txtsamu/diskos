@@ -195,7 +195,7 @@ static void busy_modal_sync(void){
     int active = st.state != SRCSWITCH_STATE_IDLE || outroute_busy();
     if(!active){
         if(!g_busy_hold_until && g_busy_note_t && lv_tick_elaps(g_busy_note_t) < 400){
-            g_busy_hold_until = lv_tick_get() + 1200;
+            g_busy_hold_until = lv_tick_get() + (st.failed ? 1200u : 500u);
             if(!g_busy_hold_until) g_busy_hold_until = 1;
         }
         if(g_busy_hold_until && (int32_t)(lv_tick_get() - g_busy_hold_until) < 0){
