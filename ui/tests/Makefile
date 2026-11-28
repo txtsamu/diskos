@@ -75,7 +75,10 @@ coverart_test_DEFS := -D_GNU_SOURCE -DCA_TMP='"$(TMP)/coverart_test"' \
   -DCOVERART_SHARP_OUT='"$(TMP)/coverart_test/vinyl-%u.bgra"' \
   -DCOVERART_PW_COVER='"$(TMP)/coverart_test/pw_cover.bmp"' \
   -DCOVERART_PW_THUMB='"$(TMP)/coverart_test/pw_thumb.bmp"' \
-  -DCOVERART_PW_BACKDROP='"$(TMP)/coverart_test/pw_backdrop.bmp"'
+  -DCOVERART_PW_BACKDROP='"$(TMP)/coverart_test/pw_backdrop.bmp"' \
+  -DCOVERART_SLOT_COVER='"$(TMP)/coverart_test/cover%d.bmp"' \
+  -DCOVERART_SLOT_THUMB='"$(TMP)/coverart_test/thumb%d.bmp"' \
+  -DCOVERART_SLOT_BACKDROP='"$(TMP)/coverart_test/backdrop%d.bmp"'
 coverart_test_FLAGS := -ffp-contract=off -Wno-unknown-pragmas -pthread
 coverart_test_LIBS := -lm
 

@@ -1598,14 +1598,6 @@ int main(int argc, char **argv){
             lv_timer_pause(g_t_art);
             clock_tick(NULL);
         }
-        if(g_idle.bl_state != 2 && ui_take_art_applied()){
-            home_set_art_src(ui_current_thumb_src());
-            home_set_backdrop(ui_current_backdrop_src());
-            saver_set_track(st.have_track?ipc_display_title(&st):NULL,
-                            st.have_track?st.artist:NULL,
-                            ui_current_backdrop_src(), st.have_track?st.path:NULL);
-            npmenu_set(st.have_track ? &st : NULL, playing, ui_current_thumb_src());
-        }
         ui_vinyl_spin(playing && screen_current()==SCR_NOWPLAYING && g_idle.bl_state==0);
         saver_vinyl_spin(playing && screen_current()==SCR_SAVER && g_idle.bl_state != 2);
 
