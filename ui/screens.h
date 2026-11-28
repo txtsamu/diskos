@@ -8,6 +8,7 @@
 #include "fontchain.h"
 #include "transport.h"
 #include "playerset.h"
+#include "playctl.h"
 #include <stdbool.h>
 enum { SCR_HOME, SCR_LIBRARY, SCR_NOWPLAYING, SCR_SETTINGS, SCR_SETTING_DETAIL, SCR_SEARCH, SCR_SAVER, SCR_QUICK, SCR_SONGINFO, SCR_NPMENU, SCR_TUNE, SCR_EQ, SCR_APPS, SCR_NPHUB, SCR_PLPICK, SCR_PLVIEW, SCR_WIFI, SCR_WIFI_INFO, SCR_BT, SCR_BT_INFO, SCR_WEATHER, SCR_LYRICS, SCR_COLORPICK, SCR_WORKMODE, SCR_DEBUG, SCR_FOLDER, SCR_BOOKS, SCR_CHAPTERS, SCR_SETLIST, SCR_QSCONFIG, SCR_ALBUMWALL, SCR_UPNEXT, SCR_DATETIME, SCR_TAMA, SCR_DAC, SCR_SETSUB, SCR_COUNT };
 void screens_init(void);
@@ -76,12 +77,7 @@ int  ui_glyph_ink_dy(const lv_font_t *f, uint32_t cp);
 void ui_glyph_center_ink(lv_obj_t *label);
 const char *ui_eq_name(int i);
 int  ui_theme_reload(const char *screen);
-int ui_queue_jump(int ord1);
-int  ui_play_list(int list_type, const char *name, int pos1);
-int  ui_play_favorite(int love_id, int pos1);
 int  ui_press_travel(void);
-int  ui_play_song_by_path(const char *path);
-int  ui_play_playlist(long pid, int pos);
 void ui_set_swipe_thresh(int px);
 void ui_apply_swipe_thresh(int px);
 int  ui_get_swipe_thresh(void);

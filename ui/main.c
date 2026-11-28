@@ -33,6 +33,7 @@
 #include "screens.h"
 #include "splash.h"
 #include "screens_ui.h"
+#include "playctl.h"
 #include "outroute.h"
 #include "dacvol_sys.h"
 #include "usbhid.h"
@@ -587,15 +588,9 @@ static void localplayer_workmode_cb(lv_timer_t *t){
     case SESSION_STARTUP_WAIT:  break;
     }
 }
-static int g_books_migrated = 0;
-static int books_ensure_migrated(void){
-    if(g_books_migrated) return 1;
-    if(mdb_migrate_books()){ g_books_migrated = 1; return 1; }
-    return 0;
-}
 static void migrate_books_retry_cb(lv_timer_t *t){
     static uint32_t backoff_ms = 3000;
-    if(books_ensure_migrated()){ backoff_ms = 3000; lv_timer_del(t); return; }
+    if(playctl_ensure_books_migrated()){ backoff_ms = 3000; lv_timer_del(t); return; }
     backoff_ms = backoff_ms < 15000u ? backoff_ms * 2u : 30000u;
     lv_timer_set_period(t, backoff_ms);
 }
@@ -664,116 +659,34 @@ static const struct dacvol_env g_dacvol_env = {
     .key_active = dacvol_sys_key_active, .key_poll = dacvol_sys_key_poll,
     .keys_adjust_volume = dacvol_env_keys_adjust_volume, .single_click_volume = dacvol_env_single_click_volume, .long_press_volume = dacvol_env_long_press_volume, .user_cap = dacvol_env_user_cap, .log = dacvol_env_log,
 };
-void ui_disarm_book_eoc(void);
-static int g_book_single_mode = 0;
-static int ui_play_list_ex(int list_type, const char *name, int pos1, int build_idx){
-    { const char *why = admit_check(ADMIT_PLAYER_COMMAND); if(why){ ui_toast(why); return 0; } }
-    if(list_type != 5 && !books_ensure_migrated()){ ui_toast("Library is finishing setup - try again"); return 0; }
-    ui_cancel_book_resume();
-    ui_disarm_book_eoc();
-    booksess_hold_off_adopt();
-    if(list_type != 5 && g_book_single_mode){
-        playerset_send_play_mode(cfg_get_int("work_mode", 0));
-        g_book_single_mode = 0;
-    }
-    int sent = playreq_play_list(list_type, name, pos1, build_idx);
-    if(sent < 0){ ui_toast("Couldn't play that list"); return 0; }
-    ui_toast(sent ? "Starting..." : "Couldn't start playback");
-    return sent;
-}
-int ui_play_list(int list_type, const char *name, int pos1){ return ui_play_list_ex(list_type, name, pos1, -1); }
-int ui_play_favorite(int love_id, int pos1){
-    if(love_id <= 0 || pos1 < 1){ ui_toast("Couldn't find that song"); return 0; }
-    char lpath[256];
-    if(!mdb_love_path(love_id, lpath, sizeof lpath)){ ui_toast("Couldn't find that song"); return 0; }
-    return ui_play_list_ex(6, "", pos1, love_id);
-}
-int ui_play_playlist(long pid, int pos){
-    int n = mdb_reserved_slot_set_playlist(pid);
-    if(n <= 0){ ui_toast("Playlist is empty"); return 0; }
-    g_book_single_mode = 0;
-    playerset_send_play_mode(cfg_get_int("work_mode", 0));
-    playreq_reserve_slot();
-    if(pos < 1) pos = 1;
-    int ppos = mdb_reserved_slot_player_pos(pid, pos);
-    if(ppos < 1){ ui_toast("Couldn't find that song"); return 0; }
-    pos = ppos;
-    return ui_play_list(5, "", pos);
-}
-int ui_queue_jump(int ord1){
-    { const char *why = admit_check(ADMIT_PLAYER_COMMAND); if(why){ ui_toast(why); return -1; } }
-    if(playreq_pending()){ ui_toast("Queue is updating - try again"); return -1; }
-    if(ord1 < 1 || ord1 > 0xFFFF) return -1;
-    ui_cancel_book_resume();
-    ui_disarm_book_eoc();
-    return playreq_queue_jump(ord1);
-}
-int ui_play_plan(mdb_plan_t *plan, int song_id){
-    if(!plan || !plan->ids || plan->count <= 0){ ui_toast("Couldn't play that list"); return 0; }
-    if(plan->list_type == 5){
-        if(!mdb_plan_materialize(plan)){ ui_toast("Couldn't play that list"); return 0; }
-        int pos = mdb_plan_pos(plan, song_id);
-        if(pos < 1){ ui_toast("Couldn't find that song"); return 0; }
-        g_book_single_mode = 0;
-        playerset_send_play_mode(cfg_get_int("work_mode", 0));
-        playreq_reserve_slot();
-        return ui_play_list_ex(5, "", pos, -1);
-    }
-    if(plan->list_type != 2 && plan->list_type != 3 && plan->list_type != 7){ ui_toast("Couldn't play that list"); return 0; }
-    int pos = mdb_plan_pos(plan, song_id);
-    if(pos < 1){ ui_toast("Couldn't find that song"); return 0; }
-    return ui_play_list_ex(plan->list_type, plan->name, pos, -1);
-}
-static int on_song_play(int id){
-    int lt = 0; char name[256] = "";
-    if(!library_drill_context(&lt, name, sizeof name)){
-        lt = 1; name[0] = 0;
-    }
-    if(lt == 2 && mdb_artist_mode()){
-        mdb_plan_t plan; int ok = 0;
-        if(mdb_artist_plan(name, &plan)){ ok = ui_play_plan(&plan, id); mdb_plan_free(&plan); }
-        else ui_toast("Couldn't play that song");
-        return ok;
-    }
-    int pos = mdb_play_pos(id, lt, name);
-    if(pos < 1 && lt != 1){
-        lt = 1; name[0] = 0;
-        pos = mdb_play_pos(id, 1, "");
-    }
-    if(pos < 1){ ui_toast("Couldn't find that song"); return 0; }
-    return ui_play_list(lt, name, pos);
-}
-int ui_play_song_by_path(const char *path){
-    if(!path || !*path) return 0;
-    int id = mdb_song_id_by_path(path);
-    if(id <= 0){ ui_toast("Not in library"); return 0; }
-    int pos = mdb_play_pos(id, 1, "");
-    if(pos < 1){ ui_toast("Couldn't find that song"); return 0; }
-    return ui_play_list(1, "", pos);
-}
+static const char *playctl_env_admit(void){ return admit_check(ADMIT_PLAYER_COMMAND); }
+static int playctl_env_work_mode(void){ return cfg_get_int("work_mode", 0); }
+static const struct playctl_env g_playctl_env = {
+    .admit = playctl_env_admit, .toast = ui_toast,
+    .cancel_book_resume = ui_cancel_book_resume, .disarm_book_eoc = ui_disarm_book_eoc,
+    .book_hold_off_adopt = booksess_hold_off_adopt, .book_begin = booksess_begin,
+    .work_mode = playctl_env_work_mode, .set_play_mode = playerset_send_play_mode,
+    .migrate_books = mdb_migrate_books,
+    .play_list = playreq_play_list, .reserve_slot = playreq_reserve_slot,
+    .clear_playreq = playreq_clear, .playreq_pending = playreq_pending,
+    .queue_jump = playreq_queue_jump,
+    .love_path = mdb_love_path, .song_id_by_path = mdb_song_id_by_path,
+    .play_pos = mdb_play_pos, .reserved_set_book = mdb_reserved_slot_set,
+    .reserved_set_playlist = mdb_reserved_slot_set_playlist,
+    .reserved_player_pos = mdb_reserved_slot_player_pos,
+    .plan_materialize = mdb_plan_materialize, .plan_pos = mdb_plan_pos, .plan_free = mdb_plan_free,
+    .artist_mode = mdb_artist_mode, .artist_plan = mdb_artist_plan,
+    .drill_context = library_drill_context,
+};
 
 static int book_session_active(void){ return ui_book_active(); }
-
-int ui_play_book(const char *path, long resume_ms){
-    { const char *why = admit_check(ADMIT_PLAYER_COMMAND); if(why){ ui_toast(why); return 0; } }
-    if(!path || !*path) return 0;
-    if(strlen(path) >= BOOKSESS_PATH_MAX - 4){ ui_toast("Path too long"); return 0; }
-    if(!mdb_reserved_slot_set(path)){ ui_toast("Couldn't start book"); return 0; }
-    playreq_reserve_slot();
-    if(playerset_send_play_mode(4) != 0){ ui_toast("Couldn't start book"); return 0; }
-    g_book_single_mode = 1;
-    if(!ui_play_list(5, "", 1)) return 0;
-    playreq_clear();
-    booksess_begin(path, resume_ms);
-    return 1;
-}
 
 static const char *book_env_admit(void){ return admit_check(ADMIT_LOCAL_PLAYBACK); }
 static void book_env_get_state(player_view_t *view, player_evidence_t *ev){ ipc_get_now(view, ev); }
 static int book_env_playpause(void){ return ipc_send_cmd(PLAYER_CMD_PLAYPAUSE); }
 static int book_env_progress(const char *key, long *position_ms){ return mdb_book_progress(key, NULL, 0, position_ms, NULL, NULL); }
 static int book_env_save(const char *key, long position_ms){ return mdb_book_save(key, key, position_ms, 0); }
-static void book_env_adopted(void){ g_book_single_mode = 1; playerset_send_play_mode(4); }
+static void book_env_adopted(void){ playctl_book_adopted(); }
 static int book_env_sleep_action(void){ return cfg_get_int("sleep_action", POWER_SLEEP_PAUSE); }
 static void book_env_sleep_ended(void){ cfg_set_int("sleep_idx", 0); }
 static void book_env_shutdown(void){ power_shutdown_request(); }
@@ -785,11 +698,6 @@ static const struct booksess_env g_booksess_env = {
 };
 static void book_tick(lv_timer_t *t){ (void)t; booksess_tick(); }
 
-static int on_search_play(int id){
-    int pos = mdb_play_pos(id, 1, "");
-    if(pos < 1){ ui_toast("Couldn't find that song"); return 0; }
-    return ui_play_list(1, "", pos);
-}
 static char g_app_exec[256];
 static int  g_app_pending = 0;
 void app_launch(const char *exec){ snprintf(g_app_exec, sizeof g_app_exec, "%s", exec); g_app_pending = 1; }
@@ -1224,6 +1132,7 @@ int main(int argc, char **argv){
     admit_set_env(&g_admit_env);
     booksess_set_env(&g_booksess_env);
     playreq_set_env(&g_playreq_env);
+    playctl_set_env(&g_playctl_env);
     srcswitch_init();
     { unsigned seed=0; FILE *r=fopen("/dev/urandom","rb"); if(r){ if(fread(&seed,1,sizeof seed,r)!=sizeof seed) seed=(unsigned)time(NULL); fclose(r);} else seed=(unsigned)time(NULL); srand(seed); }
     lv_init();
@@ -1251,8 +1160,8 @@ int main(int argc, char **argv){
     }
     fprintf(stderr,"step:screens_init\n");fflush(stderr); screens_init();
     home_set_settings_click_cb(go_settings);
-    library_set_song_click_cb(on_song_play);
-    search_set_song_click_cb(on_search_play);
+    library_set_song_click_cb(playctl_song_click);
+    search_set_song_click_cb(playctl_search_click);
     { char *a[] = { "hwclock", "-s", NULL };
       command_run(a, 6000); }
     timekeep_boot();
@@ -1268,7 +1177,7 @@ int main(int argc, char **argv){
     if(cfg_get_int("weather_on", 1)) weather_fetch_async();
     g_t_lyr = lv_timer_create(lyrics_poll, 500, NULL);
     lv_timer_create(scanner_poll, 500, NULL);
-    if(!books_ensure_migrated())
+    if(!playctl_ensure_books_migrated())
         lv_timer_create(migrate_books_retry_cb, 3000, NULL);
     lv_timer_create(playlist_port_cb, 5000, NULL);
     lv_timer_create(sd_features_gate_cb, 500, NULL);

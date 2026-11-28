@@ -264,6 +264,10 @@ command_spawn_test_SRCS := ../command_spawn.c command_spawn_test.c
 command_spawn_test_DEPS := ../command_spawn.h
 command_spawn_test_FLAGS := -pthread
 
+TESTS += playctl_test
+playctl_test_SRCS := ../playctl.c playctl_test.c
+playctl_test_DEPS := ../playctl.h ../musicdb.h ../booksess.h
+
 TESTS := $(sort $(TESTS))
 
 sqlite3_host.o: ../sqlite3.c ../sqlite3.h
