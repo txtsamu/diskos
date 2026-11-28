@@ -1850,6 +1850,8 @@ static void bauh_block(lv_obj_t *o, lv_color_t bg){
     lv_obj_set_style_border_width(o, 0, 0);
 }
 #define BAUH_ROW_MARK LV_OBJ_FLAG_USER_1
+static int g_bauh_row_ord;
+static void bauh_pass_end(void){ g_bauh_row_ord = 0; }
 static void bauh_triangle(lv_event_t *e){
     lv_obj_t *o = lv_event_get_target(e); lv_area_t a; lv_obj_get_coords(o, &a);
     lv_draw_triangle_dsc_t d; lv_draw_triangle_dsc_init(&d);
@@ -1872,13 +1874,14 @@ static lv_obj_t *bauh_shape(lv_obj_t *parent, int x, int y, int w, int h, int ki
 static void bauh_row_press(lv_event_t *e){
     lv_obj_t *row = lv_event_get_target(e);
     lv_obj_t *mark = lv_obj_get_child(row, lv_obj_get_child_count(row) - 1);
-    int kind = lv_obj_get_index(row) % 3;
+    int kind = (int)(intptr_t)lv_event_get_user_data(e);
     lv_color_t color = kind == 0 ? TC(ACCENT_PRIMARY) : kind == 1 ? TC(DECOR_2) : TC(DECOR_1);
     lv_obj_set_style_bg_color(mark, lv_event_get_code(e) == LV_EVENT_PRESSED ? TC(DOT_GRID) : color, 0);
     lv_obj_invalidate(mark);
 }
 static void bauh_row_decor(lv_obj_t *row, lv_obj_t *title){
     if(!title || lv_obj_has_flag(row, BAUH_ROW_MARK)) return;
+    int kind = g_bauh_row_ord++ % 3;
     kit_row_layout_t layout = kit_row_layout_get(row);
     const char *s = lv_label_get_text(title);
     if(!s || !*s) return;
@@ -1910,12 +1913,11 @@ static void bauh_row_decor(lv_obj_t *row, lv_obj_t *title){
             }
         }
     }
-    int kind = lv_obj_get_index(row) % 3;
     lv_color_t c = kind == 0 ? TC(ACCENT_PRIMARY) : kind == 1 ? TC(DECOR_2) : TC(DECOR_1);
     bauh_shape(row, 8, (lv_obj_get_height(row) - 8)/2, 8, 8, kind, c);
-    lv_obj_add_event_cb(row, bauh_row_press, LV_EVENT_PRESSED, NULL);
-    lv_obj_add_event_cb(row, bauh_row_press, LV_EVENT_RELEASED, NULL);
-    lv_obj_add_event_cb(row, bauh_row_press, LV_EVENT_PRESS_LOST, NULL);
+    lv_obj_add_event_cb(row, bauh_row_press, LV_EVENT_PRESSED, (void *)(intptr_t)kind);
+    lv_obj_add_event_cb(row, bauh_row_press, LV_EVENT_RELEASED, (void *)(intptr_t)kind);
+    lv_obj_add_event_cb(row, bauh_row_press, LV_EVENT_PRESS_LOST, (void *)(intptr_t)kind);
     lv_obj_add_flag(row, BAUH_ROW_MARK);
 }
 static void bauh_style(lv_obj_t *o, kit_role_t r){
@@ -2187,7 +2189,7 @@ const theme_kit_t theme_kit_bauh = { .id = "bauhaus", .header = bauh_header, .st
                                      .home_clock = bauh_clock, .nowplaying = bauh_np, .qs_tile = bauh_qs_tile,
                                      .saver = bauh_saver, .title = bauh_title, .row_decor = bauh_row_decor,
                                      .np_cover_state = bauh_cover, .empty_state = bauh_empty,
-                                     .saver_mer_apart = 2 };
+                                     .pass_end = bauh_pass_end, .saver_mer_apart = 2 };
 
 static lv_color_t zine_paper(void){ return theme_variant() ? TC(SURFACE) : TC(TEXT_PRIMARY); }
 static lv_color_t zine_ink(void){ return theme_variant() ? TC(TEXT_PRIMARY) : TC(CANVAS); }
