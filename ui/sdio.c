@@ -24,6 +24,7 @@
 #endif
 #define SD_PHASE_MS 20000
 #define SD_GATE_POLLS 60
+#define SD_MODE_LOCK_MS 200
 
 typedef enum { SD_LOCAL, SD_MOUNTING, SD_DRAIN, SD_WAIT_HOST, SD_HOST, SD_WAIT_LOCAL, SD_UNKNOWN } sd_phase_t;
 
@@ -233,20 +234,38 @@ static void storage_unknown(const char *why){
     SDE->toast("Storage state uncertain - reboot device");
 }
 
+static int sd_mode_lock(long ms){
+    struct timespec t0, t;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    for(;;){
+        if(pthread_mutex_trylock(&g_sd_mode_mu) == 0) return 0;
+        clock_gettime(CLOCK_MONOTONIC, &t);
+        long long elapsed = (long long)(t.tv_sec - t0.tv_sec) * 1000 + (t.tv_nsec - t0.tv_nsec) / 1000000;
+        if(elapsed >= ms) return -1;
+        struct timespec nap = { 0, 1000000 };
+        nanosleep(&nap, NULL);
+    }
+}
+
 int sd_export_begin(void){
     if(g_sd_phase == SD_HOST) return 0;
     if(SDE->scan_active()){ SDE->toast("Let the library scan finish first"); return -1; }
     if(!SDE->player_guarded()){ SDE->toast("Storage protection is unavailable"); return -1; }
     if(!media_local()){ SDE->toast(bootstate_reason("SD card is not ready")); return -1; }
-    struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
-    ts.tv_nsec += 200000000L; if(ts.tv_nsec >= 1000000000L){ ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
-    if(pthread_mutex_timedlock(&g_sd_mode_mu, &ts) != 0){ SDE->toast("SD card is busy - try again"); return -1; }
+    if(sd_mode_lock(SD_MODE_LOCK_MS) != 0){ SDE->toast("SD card is busy - try again"); return -1; }
     if(g_sd_phase == SD_MOUNTING){ pthread_mutex_unlock(&g_sd_mode_mu); SDE->toast("SD card is busy - try again"); return -1; }
-    if(!storage_mark('D', 3)){ pthread_mutex_unlock(&g_sd_mode_mu); SDE->toast("Couldn't prepare USB storage"); return -1; }
-    card_close(); session_set_source_mode(3);
-    g_sd_phase = SD_DRAIN; g_sd_deadline = sd_now() + SD_PHASE_MS;
-    SDE->art_cancel();
+    g_sd_phase = SD_DRAIN;
     pthread_mutex_unlock(&g_sd_mode_mu);
+    if(!storage_mark('D', 3)){
+        pthread_mutex_lock(&g_sd_mode_mu);
+        if(g_sd_phase == SD_DRAIN) g_sd_phase = SD_LOCAL;
+        pthread_mutex_unlock(&g_sd_mode_mu);
+        SDE->toast("Couldn't prepare USB storage");
+        return -1;
+    }
+    card_close(); session_set_source_mode(3);
+    g_sd_deadline = sd_now() + SD_PHASE_MS;
+    SDE->art_cancel();
     return 0;
 }
 int sd_return_begin(int mode){

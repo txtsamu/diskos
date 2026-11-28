@@ -11,6 +11,7 @@
 #include <errno.h>
 #include <pthread.h>
 #include <mqueue.h>
+#include <poll.h>
 #include <sys/stat.h>
 #include <time.h>
 #include "jsmn.h"
@@ -471,11 +472,19 @@ static void *ipc_thread(void*arg){
             if(rx_do_reopen() != 0){ retry_wait(); continue; }
             retry_reset();
         }
-        struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); ts.tv_sec += 1;
-        ssize_t n = mq_timedreceive(g_rx, g_rxbuf, g_rxbufsz, NULL, &ts);
+        struct pollfd p = { .fd = (int)g_rx, .events = POLLIN, .revents = 0 };
+        int ready = poll(&p, 1, 1000);
+        if(ready == 0){ retry_reset(); continue; }
+        if(ready < 0){
+            if(errno==EINTR){ retry_reset(); continue; }
+            if(errno==EBADF){ if(rx_do_reopen()!=0) retry_wait(); else retry_reset(); }
+            else retry_wait();
+            continue;
+        }
+        ssize_t n = mq_receive(g_rx, g_rxbuf, g_rxbufsz, NULL);
         if(n>=0){ retry_reset(); pthread_mutex_lock(&g_recov_mu); g_rx_frames++; pthread_mutex_unlock(&g_recov_mu); parse_frame(g_rxbuf,(int)n); }
-        else if(errno==ETIMEDOUT) { retry_reset(); continue; }
-        else if(errno==EINTR) { retry_reset(); continue; }
+        else if(errno==EAGAIN) retry_reset();
+        else if(errno==EINTR) retry_reset();
         else if(errno==EBADF){ if(rx_do_reopen()!=0) retry_wait(); else retry_reset(); }
         else retry_wait();
     }
@@ -649,11 +658,13 @@ static long tx_depth(void){
 #define TX_MAX 48
 #define TX_HOLD_MS 6000
 #define TX_HOLD_BOOT_MS IPC_BOOT_HOLD_MS
+#define TX_RETRY_MIN_MS 50
+#define TX_RETRY_MAX_MS 500
 static int tx_not_yet(int err){ return err == ENOENT; }
 static uint32_t tx_hold(void){ return ipc_rx_frames() ? TX_HOLD_MS : TX_HOLD_BOOT_MS; }
 #define TX_REOPEN_MS 2000
 static int tx_stall_reopen(uint32_t now, uint32_t stall0){ return (uint32_t)(now - stall0) >= TX_REOPEN_MS; }
-typedef struct { char f[448]; uint32_t t0, s0; int quiet; } txe_t;
+typedef struct { char f[448]; uint32_t t0, s0, next; unsigned retry; int quiet; } txe_t;
 static txe_t g_txq[TX_MAX];
 static int g_txh, g_txn;
 static pthread_mutex_t g_txmu = PTHREAD_MUTEX_INITIALIZER;
@@ -661,9 +672,15 @@ static uint32_t tx_ms(void){ struct timespec t; clock_gettime(CLOCK_MONOTONIC, &
 static void tx_fail(const txe_t *e, int err){
     if(!e->quiet){ g_send_err = 1; fprintf(stderr,"ipc_send_cmd '%s' failed: %s\n", e->f, strerror(err)); }
 }
-static void tx_drain_locked(void){
+static void tx_backoff(txe_t *e){
+    e->retry = e->retry ? e->retry * 2 : TX_RETRY_MIN_MS;
+    if(e->retry > TX_RETRY_MAX_MS) e->retry = TX_RETRY_MAX_MS;
+    e->next = tx_ms() + e->retry;
+}
+static void tx_drain_locked(int force){
     while(g_txn > 0){
         txe_t *e = &g_txq[g_txh]; int err = 0;
+        if(!force && (int32_t)(tx_ms() - e->next) < 0) return;
         int r = tx_try(e->f, &err);
         if(r == 1 && tx_stall_reopen(tx_ms(), e->s0)){
             e->s0 = tx_ms();
@@ -672,7 +689,7 @@ static void tx_drain_locked(void){
             r = tx_try(e->f, &err);
         }
         if(r == 1 || (r < 0 && tx_not_yet(err))){
-            if(tx_ms() - e->t0 < tx_hold()) return;
+            if(tx_ms() - e->t0 < tx_hold()){ tx_backoff(e); return; }
             r = -1; if(!err) err = EAGAIN;
         }
         if(r < 0) tx_fail(e, err);
@@ -704,7 +721,7 @@ static int ipc_send_internal(const char*frame, int quiet){
 static int ipc_send_raw(const char*frame, int quiet){
     if(strlen(frame) >= sizeof g_txq[0].f){ if(!quiet) g_send_err = 1; return -1; }
     pthread_mutex_lock(&g_txmu);
-    tx_drain_locked();
+    tx_drain_locked(1);
     int rc = 0;
     if(g_txn == 0){
         int err = 0, r = tx_try(frame, &err);
@@ -716,7 +733,7 @@ static int ipc_send_raw(const char*frame, int quiet){
     if(g_txn >= TX_MAX){ txe_t e; snprintf(e.f, sizeof e.f, "%s", frame); e.quiet = quiet; tx_fail(&e, EAGAIN); rc = -1; }
     else {
         txe_t *e = &g_txq[(g_txh + g_txn) % TX_MAX];
-        snprintf(e->f, sizeof e->f, "%s", frame); e->t0 = e->s0 = tx_ms(); e->quiet = quiet; g_txn++;
+        snprintf(e->f, sizeof e->f, "%s", frame); e->t0 = e->s0 = e->next = tx_ms(); e->retry = 0; e->quiet = quiet; g_txn++;
         fprintf(stderr,"ipc: %s, '%.12s' waits (%d in line)\n", g_tx==(mqd_t)-1 ? "player not up yet" : "player busy", frame, g_txn);
     }
     pthread_mutex_unlock(&g_txmu);
@@ -724,7 +741,7 @@ static int ipc_send_raw(const char*frame, int quiet){
 }
 void ipc_tx_pump(void){
     if(!g_txn) return;
-    pthread_mutex_lock(&g_txmu); tx_drain_locked(); pthread_mutex_unlock(&g_txmu);
+    pthread_mutex_lock(&g_txmu); tx_drain_locked(0); pthread_mutex_unlock(&g_txmu);
 }
 int ipc_tx_waiting(void){ return g_txn; }
 static int g_quiet_n, g_quiet_fails;

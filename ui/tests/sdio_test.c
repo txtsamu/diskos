@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/wait.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #if !defined(SD_EXPORT_MARKER) || !defined(SD_IO_FAULT_MARKER)
@@ -222,6 +223,18 @@ static void export_refusals_leave_the_card_open(void){
     g_mounted = 1;
     assert(sd_io_allowed() && sd_writable() && !sd_switch_pending() && access(SD_EXPORT_MARKER, F_OK) != 0);
 }
+static void a_failed_export_prep_keeps_the_card_open(void){
+    open_card();
+    char dir[512];
+    snprintf(dir, sizeof dir, "%s", SD_EXPORT_MARKER);
+    char *slash = strrchr(dir, '/');
+    assert(slash);
+    *slash = 0;
+    assert(chmod(dir, 0500) == 0);
+    assert(sd_export_begin() < 0 && toasted("Couldn't prepare USB storage"));
+    assert(chmod(dir, 0700) == 0);
+    assert(sd_io_allowed() && sd_writable() && !sd_switch_pending() && access(SD_EXPORT_MARKER, F_OK) != 0);
+}
 static void a_lost_export_request_holds_the_card(void){
     open_card();
     assert(sd_export_begin() == 0);
@@ -322,6 +335,7 @@ int main(void){
     S(a_held_boot_stays_held_through_init);
     S(export_drains_readers_then_asks_for_the_host);
     S(export_refusals_leave_the_card_open);
+    S(a_failed_export_prep_keeps_the_card_open);
     S(a_lost_export_request_holds_the_card);
     S(leaving_the_host_waits_for_the_local_mount);
     S(markers_restore_the_phase_after_a_restart);

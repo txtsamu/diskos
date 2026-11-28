@@ -182,6 +182,12 @@ scanner_test_OBJS := sqlite3_host.o
 scanner_test_FLAGS := -pthread
 scanner_test_PRE := mkdir -p $(TMP)/scanner_test/sdcard
 
+TESTS += netart_test
+netart_test_SRCS := ../md5.c netart_test.c
+netart_test_DEPS := ../netart.c ../netart.h ../md5.h ../sdio.h ../sysconfig.h ../http.h
+netart_test_DEFS := -D_GNU_SOURCE -DNETART_SD_ROOT='"$(TMPABS)/netart_test"' -DNETART_DIR='"$(TMPABS)/netart_test/netart"'
+netart_test_PRE := mkdir -p $(TMP)/netart_test
+
 TESTS += m3u_test
 m3u_test_SRCS := ../mdb_core.c ../playlistdb.c m3u_test.c
 m3u_test_DEPS := ../mdb_core.h ../playlistdb.h ../sqlite3.h ../sdio.h
