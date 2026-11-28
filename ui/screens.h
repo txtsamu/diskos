@@ -41,7 +41,6 @@ void app_launch(const char *exec);
 lv_color_t ui_current_accent(void);
 lv_obj_t *ui_header(lv_obj_t *root, const char *title);
 lv_obj_t *ui_header_cb(lv_obj_t *root, const char *title, lv_event_cb_t back_cb);
-int  ui_run_bounded(char *const argv[], int timeout_ms);
 
 void ui_set_output(int spdif);
 int  ui_route_bt(const char *mac);
@@ -88,7 +87,6 @@ void ui_apply_swipe_thresh(int px);
 int  ui_get_swipe_thresh(void);
 void ui_set_accent_config(int mode, int rgb);
 int  ui_accent_is_static(void);
-int  ui_run_cap_bounded(const char *cmd, char *out, int cap, int timeout_ms);
 int  ui_main_is_idle(void);
 void ui_show_volume(int vol);
 #endif

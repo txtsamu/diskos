@@ -243,7 +243,6 @@ static void status_poll_cb(lv_timer_t *t){
 }
 void ui_status_refresh(void){ status_poll_cb(NULL); }
 
-static int run_bounded(char *const argv[], int timeout_ms);
 static void hwclock_save_tick(lv_timer_t *t);
 
 void ui_set_output(int spdif){  if(spdif<0) return; outroute_pick(spdif ? OUT_SPDIF : OUT_INTERNAL, OUTROUTE_SETTING); }
@@ -333,15 +332,12 @@ static int usbdbg_env_spawn(const char *verb){
 }
 static int usbdbg_env_reap(int pid){
     int st = 0;
-    pid_t w = waitpid((pid_t)pid, &st, WNOHANG);
-    if(w == 0) return USBDBG_RUNNING;
-    if(w < 0) return 255;
+    int r = command_poll((pid_t)pid, &st);
+    if(r == 0) return USBDBG_RUNNING;
+    if(r < 0) return 255;
     return WIFEXITED(st) ? WEXITSTATUS(st) : 255;
 }
-static void usbdbg_env_abort(int pid){
-    kill(-(pid_t)pid, SIGKILL); kill((pid_t)pid, SIGKILL);
-    for(int k = 0; k < 20; k++){ if(waitpid((pid_t)pid, NULL, WNOHANG) != 0) break; usleep(10000); }
-}
+static void usbdbg_env_abort(int pid){ command_abort((pid_t)pid); }
 static void env_switch_toast(const char *msg){ if(modes_busy_note(msg)) return; ui_toast(msg); }
 static const struct usbdbg_env g_usbdbg_env = {
     .now = lv_tick_get, .spawn = usbdbg_env_spawn, .reap = usbdbg_env_reap, .abort = usbdbg_env_abort,
@@ -386,18 +382,7 @@ static pid_t env_restart_spawn(const char *cmd){
     return command_spawn(&p, argv) == 0 ? p : -1;
 }
 static int env_restart_wait(pid_t pid, int *status){ return (int)waitpid(pid, status, WNOHANG); }
-static void defer_reap_add(pid_t p);
-static void env_restart_kill(pid_t pid){
-    if(pid <= 0) return;
-    kill(-pid, SIGKILL);
-    kill(pid, SIGKILL);
-    for(int i = 0; i < 30; i++){
-        pid_t w = waitpid(pid, NULL, WNOHANG);
-        if(w == pid || (w < 0 && errno == ECHILD)) return;
-        usleep(10000);
-    }
-    defer_reap_add(pid);
-}
+static void env_restart_kill(pid_t pid){ command_abort(pid); }
 static pid_t env_save_clock(void){
     ui_timekeep_save_now();
     return env_restart_spawn("hwclock -w 2>/dev/null");
@@ -407,7 +392,7 @@ static int env_reboot_device(void){
     sync();
     reboot(RB_AUTOBOOT);
     char *a[] = { "reboot", NULL };
-    return run_bounded(a, 5000) == 0;
+    return command_run(a, 5000) == 0;
 }
 static void env_card_wait(void){ usleep(100000); }
 static const struct card_env g_card_env = {
@@ -551,8 +536,14 @@ static void opus_title_tick(void){
 }
 void ui_note_transport_sent(void){ playreq_note_transport(ipc_generation(), lv_tick_get()); }
 static int startup_player_old(void){ return outroute_player_age_s() >= 12.0; }
+static int cap_bounded(const char *cmd, char *out, int cap, int timeout_ms){
+    size_t len = 0;
+    int truncated = 0;
+    command_capture_shell(cmd, out, (size_t)cap, &len, &truncated, timeout_ms);
+    return (int)len;
+}
 static int startup_saved_bt_route(void){
-    int dev = sysconfig_get_via(ui_run_cap_bounded, SC_OUT_DEV, 250);
+    int dev = sysconfig_get_via(cap_bounded, SC_OUT_DEV, 250);
     if(dev == 2) return 1;
     if(dev == 6 || dev == 4) return 0;
     return -1;
@@ -560,9 +551,9 @@ static int startup_saved_bt_route(void){
 static int startup_connected_sink(const char *mac){
     if(cfg_get_int("bt_on", 0) != 1) return 0;
     char buf[2048] = {0};
-    ui_run_cap_bounded("if ! pidof bluealsa >/dev/null 2>&1; then echo DISKOS_NO_BLUEALSA; "
-                       "else bluealsa-cli list-pcms 2>/dev/null && printf '\\nDISKOS_LIST_DONE\\n'; fi",
-                       buf, sizeof buf, 250);
+    command_capture_shell("if ! pidof bluealsa >/dev/null 2>&1; then echo DISKOS_NO_BLUEALSA; "
+                          "else bluealsa-cli list-pcms 2>/dev/null && printf '\\nDISKOS_LIST_DONE\\n'; fi",
+                          buf, sizeof buf, NULL, NULL, 250);
     if(strstr(buf, "DISKOS_NO_BLUEALSA\n")) return 0;
     if(!strstr(buf, "DISKOS_LIST_DONE\n")) return -1;
     if(!mac || !mac[0]) return strstr(buf, "a2dpsrc") != NULL;
@@ -829,38 +820,27 @@ static void app_run(const char *exec){
     }
     if(!gpio_gpb_pin()) ui_toast("Note: hold-to-close is unavailable");
     int failed = 0, killed = 0;
-    pid_t pid = -1;
+    command_child_t ch;
     char *argv[] = { (char *)exec, NULL };
-    if(command_spawn(&pid, argv) != 0) pid = -1;
-    if(pid > 0){
-        int status = 0;
-        int grouped = 1;
+    if(command_child_start(&ch, argv, NULL, 0) != 0){
+        failed = 1;
+    } else {
         struct timespec t0 = {0,0}; int holding = 0;
         for(;;){
-            pid_t w = waitpid(pid, &status, WNOHANG);
-            if(w == pid) break;
-            if(w < 0 && errno != EINTR){ failed = 1; break; }
+            int st = command_child_poll(&ch);
+            if(st < 0){ failed = 1; break; }
+            if(st > 0) break;
             if(volup_held()){
                 struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
                 if(!holding){ holding = 1; t0 = now; }
                 else if(now.tv_sec - t0.tv_sec >= 3){
-                    if(grouped) kill(-pid, SIGKILL);
-                    kill(pid, SIGKILL);
-                    int reaped = 0;
-                    for(int k = 0; k < 20; k++){
-                        pid_t kw = waitpid(pid, &status, WNOHANG);
-                        if(kw == pid || (kw < 0 && errno == ECHILD)){ reaped = 1; break; }
-                        usleep(100000);
-                    }
-                    if(!reaped) defer_reap_add(pid);
+                    command_child_abort(&ch);
                     killed = 1; break;
                 }
             } else holding = 0;
             usleep(200000);
         }
-        if(!failed && !killed && WIFEXITED(status) && WEXITSTATUS(status) == 127) failed = 1;
-    } else {
-        failed = 1;
+        if(!failed && !killed && command_child_exit(&ch) == 127) failed = 1;
     }
     lv_obj_invalidate(lv_screen_active());
     lv_refr_now(NULL);
@@ -916,8 +896,6 @@ static void advance_probe_tick(int visible){
     }
 }
 
-static int run_bounded(char *const argv[], int timeout_ms);
-
 static void ipc_connect_retry_cb(lv_timer_t *t){
     static uint32_t backoff_ms = 250;
     static int fast_tries = 0;
@@ -960,13 +938,9 @@ static void crash_log(int sig, siginfo_t *si, void *ucv){
     signal(sig, SIG_DFL); raise(sig);
 }
 
-static volatile sig_atomic_t g_bounded_pgid = 0;
-static volatile sig_atomic_t g_bounded_pid = 0;
-
 static void boot_alarm_handler(int sig){
     (void)sig;
-    if(g_bounded_pgid > 0) kill(-(pid_t)g_bounded_pgid, SIGKILL);
-    if(g_bounded_pid > 0) kill((pid_t)g_bounded_pid, SIGKILL);
+    command_run_kill();
     signal(SIGALRM, SIG_DFL);
     { sigset_t s; sigemptyset(&s); sigaddset(&s, SIGALRM); sigprocmask(SIG_UNBLOCK, &s, NULL); }
     alarm(5);
@@ -974,75 +948,6 @@ static void boot_alarm_handler(int sig){
     (void)write(2, m, sizeof m - 1);
     bootlog_signal_note(m, sizeof m - 1);
     _exit(124);
-}
-
-#define DEFER_REAP_MAX 16
-static pid_t g_defer_reap[DEFER_REAP_MAX];
-static void defer_reap_sweep(void){
-    for(int i = 0; i < DEFER_REAP_MAX; i++){
-        if(g_defer_reap[i] > 0){
-            pid_t w = waitpid(g_defer_reap[i], NULL, WNOHANG);
-            if(w == g_defer_reap[i] || (w < 0 && errno == ECHILD)) g_defer_reap[i] = 0;
-        }
-    }
-}
-static int defer_reap_has_slot(void){
-    for(int i = 0; i < DEFER_REAP_MAX; i++) if(g_defer_reap[i] == 0) return 1;
-    return 0;
-}
-static void defer_reap_add(pid_t p){
-    for(int i = 0; i < DEFER_REAP_MAX; i++) if(g_defer_reap[i] == 0){ g_defer_reap[i] = p; return; }
-}
-
-static int run_bounded(char *const argv[], int timeout_ms){
-    defer_reap_sweep();
-    if(!defer_reap_has_slot()) return -1;
-    sigset_t alrm, prev;
-    sigemptyset(&alrm); sigaddset(&alrm, SIGALRM);
-    sigprocmask(SIG_BLOCK, &alrm, &prev);
-    pid_t pid;
-    int spawn_rc=command_spawn(&pid,argv);
-    if(spawn_rc){
-        sigprocmask(SIG_SETMASK,&prev,NULL);
-        fprintf(stderr,"command spawn failed: %s (%s)\n",argv[0],strerror(spawn_rc));
-        return -1;
-    }
-    int grouped=1;
-    g_bounded_pid = pid;
-    g_bounded_pgid = grouped ? pid : 0;
-    sigprocmask(SIG_SETMASK, &prev, NULL);
-    struct timespec t0; clock_gettime(CLOCK_MONOTONIC, &t0);
-    int rc = -1;
-    for(;;){
-        int status = 0;
-        sigprocmask(SIG_BLOCK, &alrm, NULL);
-        pid_t w = waitpid(pid, &status, WNOHANG);
-        if(w == pid){
-            g_bounded_pid = 0; g_bounded_pgid = 0;
-            sigprocmask(SIG_SETMASK, &prev, NULL);
-            rc = (WIFEXITED(status) && WEXITSTATUS(status)==0) ? 0 : -1; break;
-        }
-        sigprocmask(SIG_SETMASK, &prev, NULL);
-        if(w < 0 && errno != EINTR && errno != ECHILD){ rc = -1; break; }
-        struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
-        long ms = (now.tv_sec - t0.tv_sec)*1000 + (now.tv_nsec - t0.tv_nsec)/1000000;
-        if(ms >= timeout_ms){
-            if(grouped) kill(-pid, SIGKILL);
-            kill(pid, SIGKILL);
-            int reaped = 0;
-            sigprocmask(SIG_BLOCK, &alrm, NULL);
-            for(int k = 0; k < 100; k++){ if(waitpid(pid, &status, WNOHANG) == pid){ reaped = 1; break; } usleep(10000); }
-            if(!reaped) defer_reap_add(pid);
-            g_bounded_pid = 0; g_bounded_pgid = 0;
-            sigprocmask(SIG_SETMASK, &prev, NULL);
-            rc = -1; break;
-        }
-        usleep(10000);
-    }
-    sigprocmask(SIG_BLOCK, &alrm, NULL);
-    g_bounded_pid = 0; g_bounded_pgid = 0;
-    sigprocmask(SIG_SETMASK, &prev, NULL);
-    return rc;
 }
 
 static lv_timer_t *g_t_art, *g_t_lyr, *g_t_wx, *g_t_status;
@@ -1054,34 +959,26 @@ static void polls_set_paused(int paused){
 
 #define RTC_SAVE_TIMEOUT_MS 3000
 static pid_t g_rtc_pid;
-static int g_rtc_grouped;
 static uint32_t g_rtc_t0;
 static void rtc_save_poll(lv_timer_t *t){
     int status = 0;
-    pid_t w = waitpid(g_rtc_pid, &status, WNOHANG);
-    if(w == g_rtc_pid || (w < 0 && errno == ECHILD)){ g_rtc_pid = 0; lv_timer_del(t); return; }
+    if(command_poll(g_rtc_pid, &status) != 0){ g_rtc_pid = 0; lv_timer_del(t); return; }
     if(lv_tick_elaps(g_rtc_t0) < RTC_SAVE_TIMEOUT_MS) return;
-    if(g_rtc_grouped) kill(-g_rtc_pid, SIGKILL);
-    kill(g_rtc_pid, SIGKILL);
-    if(waitpid(g_rtc_pid, &status, WNOHANG) != g_rtc_pid) defer_reap_add(g_rtc_pid);
+    command_abort(g_rtc_pid);
     fprintf(stderr, "rtc save: timed out after %d ms, killed\n", RTC_SAVE_TIMEOUT_MS);
     g_rtc_pid = 0; lv_timer_del(t);
 }
 static void hwclock_save_tick(lv_timer_t *t){
     (void)t;
     if(g_rtc_pid) return;
-    defer_reap_sweep();
-    if(!defer_reap_has_slot()) return;
+    if(command_reap_free() < 1) return;
     pid_t pid = 0;
     char *a[] = { "hwclock", "-w", NULL };
     if(command_spawn(&pid, a) != 0 || pid <= 0) return;
-    g_rtc_grouped = (setpgid(pid, pid) == 0 || (errno == EACCES && getpgid(pid) == pid));
     g_rtc_pid = pid;
     g_rtc_t0 = lv_tick_get();
     if(!lv_timer_create(rtc_save_poll, 100, NULL)){
-        if(g_rtc_grouped) kill(-pid, SIGKILL);
-        kill(pid, SIGKILL);
-        if(waitpid(pid, NULL, WNOHANG) != pid) defer_reap_add(pid);
+        command_abort(pid);
         g_rtc_pid = 0;
     }
 }
@@ -1134,8 +1031,6 @@ static void timekeep_boot(void){
     lv_timer_create(timekeep_tick, TK_TICK_MS, NULL);
     ui_timekeep_save_now();
 }
-
-int ui_run_bounded(char *const argv[], int timeout_ms){ return run_bounded(argv, timeout_ms); }
 
 #define RIM_R_MIN       146
 #define RIM_R_MAX       182
@@ -1268,12 +1163,9 @@ int ui_detect_source_mode(void){
     return 0;
 }
 
-static void launcher_kill_bounded(void){
-    if(g_bounded_pgid > 0) kill(-(pid_t)g_bounded_pgid, SIGKILL);
-    if(g_bounded_pid > 0) kill((pid_t)g_bounded_pid, SIGKILL);
-}
+static void launcher_kill_bounded(void){ command_run_kill(); }
 static const struct launcher_env g_launcher_env = {
-    .sd_exported_to_host = card_exported_to_host, .run_bounded = run_bounded,
+    .sd_exported_to_host = card_exported_to_host, .run_bounded = command_run,
     .rmguard_ensure = rmguard_ensure, .kill_bounded = launcher_kill_bounded,
 };
 
@@ -1313,8 +1205,7 @@ int ui_theme_reload(const char *screen){
     if(outroute_busy()){ ui_toast("Output is switching - try again in a moment"); return -1; }
     if(modes_source_switch_busy()){ ui_toast("Mode is switching - try again in a moment"); return -1; }
     art_kill_all();
-    if(g_bounded_pgid > 0) kill(-(pid_t)g_bounded_pgid, SIGKILL);
-    if(g_bounded_pid > 0) kill((pid_t)g_bounded_pid, SIGKILL);
+    command_run_kill();
     for(int fd = 3; fd < 1024; fd++){ int fl = fcntl(fd, F_GETFD); if(fl >= 0) fcntl(fd, F_SETFD, fl | FD_CLOEXEC); }
     fflush(stderr);
     handoff_signal_reset();
@@ -1327,6 +1218,7 @@ int ui_theme_reload(const char *screen){
     return -1;
 }
 static void pdbg_boot_cb(lv_timer_t *t){ (void)t; debug_boot_restore(); }
+static void command_reap_tick(lv_timer_t *t){ (void)t; command_reap_sweep(); }
 int main(int argc, char **argv){
     { struct sigaction al; memset(&al,0,sizeof al);
       al.sa_handler = boot_alarm_handler; sigemptyset(&al.sa_mask); al.sa_flags = 0;
@@ -1383,8 +1275,8 @@ int main(int argc, char **argv){
       al.sa_handler = boot_alarm_handler; sigemptyset(&al.sa_mask); al.sa_flags = 0;
       sigaction(SIGALRM,&al,NULL); alarm(BOOT_DEADLINE_S); }
     fprintf(stderr,"=== diskos main start argc=%d ===\n", argc); fflush(stderr);
-    sysconfig_work_mode_reset_via(run_bounded, 8000);
-    if(sysconfig_work_mode_confirm_via(run_bounded, 5000) != 0){ sd_hold(); bootlog_event("SD held: WORK_MODE reset unconfirmed"); fprintf(stderr,"WORK_MODE reset UNCONFIRMED -> diskOS SD activity held this boot\n"); fflush(stderr); }
+    sysconfig_work_mode_reset_via(command_run, 8000);
+    if(sysconfig_work_mode_confirm_via(command_run, 5000) != 0){ sd_hold(); bootlog_event("SD held: WORK_MODE reset unconfirmed"); fprintf(stderr,"WORK_MODE reset UNCONFIRMED -> diskOS SD activity held this boot\n"); fflush(stderr); }
     if(!rmguard_ensure()){ sd_hold(); bootlog_event("SD held: SD guard could not be established"); fprintf(stderr,"SD guard could NOT be established -> diskOS SD activity held this boot\n"); fflush(stderr); }
     system("[ -x /usr/data/sshd/start-ssh.sh ] && /usr/data/sshd/start-ssh.sh >/dev/null 2>&1 &");
     (void)fw_os_ver();
@@ -1429,7 +1321,7 @@ int main(int argc, char **argv){
     library_set_song_click_cb(on_song_play);
     search_set_song_click_cb(on_search_play);
     { char *a[] = { "hwclock", "-s", NULL };
-      run_bounded(a, 6000); }
+      command_run(a, 6000); }
     timekeep_boot();
     lv_timer_create(hwclock_save_tick, 300000, NULL);
     lv_timer_create(clock_tick, 10000, NULL);
@@ -1524,6 +1416,7 @@ int main(int argc, char **argv){
     unsigned last_vol_seq = 0;
     sd_restart_deadline();
     lv_timer_create(srcswitch_tick_cb, 100, NULL);
+    lv_timer_create(command_reap_tick, 100, NULL);
     { void system_ota_health_init(void); system_ota_health_init(); }
     if(session_entry() == SESSION_RELAUNCH){
         if(session_adopt(ipc_generation())){

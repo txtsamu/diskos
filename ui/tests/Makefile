@@ -232,6 +232,11 @@ vbus_test_DEPS := ../vbus.h
 vbus_test_DEFS := -D_GNU_SOURCE -DVBUS_TEST_DIR='"$(TMP)/vbus_test/vbus"' -DVBUS_UDC_STATE_GLOB='"$(TMP)/vbus_test/vbus/*_state"'
 vbus_test_PRE := mkdir -p $(TMP)/vbus_test/vbus
 
+TESTS += command_spawn_test
+command_spawn_test_SRCS := ../command_spawn.c command_spawn_test.c
+command_spawn_test_DEPS := ../command_spawn.h
+command_spawn_test_FLAGS := -pthread
+
 TESTS := $(sort $(TESTS))
 
 sqlite3_host.o: ../sqlite3.c ../sqlite3.h
