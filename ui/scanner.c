@@ -899,16 +899,32 @@ static sqlite3_stmt *g_ins, *g_upd, *g_seen, *g_cuechk, *g_bookok, *g_durok, *g_
 static const char *CUE_CHECK =
     "SELECT 1 FROM SONG WHERE PATH=?1 AND (COALESCE(IS_CUE,0)=1 OR COALESCE(IS_ISO,0)=1) LIMIT 1;";
 
-static int song_has_col(sqlite3 *db, const char *col){
+static int table_has_col(sqlite3 *db, const char *table, const char *col){
+    char q[96]; snprintf(q, sizeof q, "PRAGMA table_info(%s);", table);
     sqlite3_stmt *st = NULL; int found = 0;
-    if(sqlite3_prepare_v2(db, "PRAGMA table_info(SONG);", -1, &st, NULL) == SQLITE_OK){
+    if(sqlite3_prepare_v2(db, q, -1, &st, NULL) == SQLITE_OK){
         while(sqlite3_step(st) == SQLITE_ROW){
             const unsigned char *n = sqlite3_column_text(st, 1);
-            if(n && strcmp((const char*)n, col) == 0){ found = 1; break; }
+            if(n && strcasecmp((const char*)n, col) == 0){ found = 1; break; }
         }
         sqlite3_finalize(st);
     }
     return found;
+}
+static int song_has_col(sqlite3 *db, const char *col){ return table_has_col(db, "SONG", col); }
+static void scan_index(sqlite3 *db, const char *name, const char *sql){
+    if(sqlite3_exec(db, sql, 0, 0, 0) != SQLITE_OK)
+        fprintf(stderr, "scanner: index %s skipped: %s\n", name, sqlite3_errmsg(db));
+}
+static void scan_create_indexes(sqlite3 *db){
+    scan_index(db, "diskos_song_path", "CREATE INDEX IF NOT EXISTS diskos_song_path ON SONG(PATH);");
+    scan_index(db, "diskos_song_album", "CREATE INDEX IF NOT EXISTS diskos_song_album ON SONG(ALBUM);");
+    scan_index(db, "diskos_song_artist", "CREATE INDEX IF NOT EXISTS diskos_song_artist ON SONG(ARTIST);");
+    if(table_has_col(db, "SONG", "ALBUM_ARTIST"))
+        scan_index(db, "diskos_song_album_artist", "CREATE INDEX IF NOT EXISTS diskos_song_album_artist ON SONG(ALBUM_ARTIST);");
+    scan_index(db, "diskos_song_genre", "CREATE INDEX IF NOT EXISTS diskos_song_genre ON SONG(GENRE);");
+    if(table_has_col(db, "PLAYLIST_INFO", "NAME"))
+        scan_index(db, "diskos_pli_name", "CREATE INDEX IF NOT EXISTS diskos_pli_name ON PLAYLIST_INFO(NAME);");
 }
 
 static void bind_tags(sqlite3_stmt *s, int p0, const char *fname, const char *title,
@@ -1283,9 +1299,13 @@ static int cue_read_sheet(const char *cue_path, cue_sheet_t *cs, size_t *nread){
     *nread = 0;
     FILE *fp = fopen(cue_path, "rb");
     if(!fp) return errno == ENOENT ? CR_ENOENT : CR_OPEN_ERR;
-    char *raw = malloc(CUE_MAX_BYTES + 1);
+    size_t cap = CUE_MAX_BYTES + 1;
+    struct stat st;
+    if(fstat(fileno(fp), &st) == 0 && st.st_size >= 0 && (unsigned long long)st.st_size < (unsigned long long)cap)
+        cap = (size_t)st.st_size;
+    char *raw = malloc(cap + 1);
     if(!raw){ fclose(fp); return CR_OOM; }
-    size_t n = fread(raw, 1, CUE_MAX_BYTES + 1, fp);
+    size_t n = fread(raw, 1, cap, fp);
     int err = ferror(fp); fclose(fp);
     *nread = n;
     if(err){ free(raw); return CR_IOERR; }
@@ -1700,7 +1720,8 @@ static void *scan_thread(void *arg){
     }
     if(sqlite3_open_v2(DB_PATH,&g_db,SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE|SQLITE_OPEN_FULLMUTEX,NULL)==SQLITE_OK){
         sqlite3_busy_handler(g_db, scan_busy, NULL);
-        sqlite3_exec(g_db, "PRAGMA journal_mode=WAL;", 0, 0, 0);
+        if(sqlite3_exec(g_db, "PRAGMA journal_mode=WAL;", 0, 0, 0) != SQLITE_OK)
+            fprintf(stderr, "scanner: WAL pragma failed: %s\n", sqlite3_errmsg(g_db));
         sqlite3_exec(g_db, "PRAGMA case_sensitive_like=ON;", 0, 0, 0);
         int schema_txn = (sqlite3_exec(g_db,"BEGIN IMMEDIATE;",0,0,0)==SQLITE_OK);
         if(!schema_txn) g_scan_err = 1;
@@ -1710,10 +1731,11 @@ static void *scan_thread(void *arg){
         sqlite3_exec(g_db, "ALTER TABLE SONG ADD COLUMN M3U_PATH TEXT DEFAULT '';", 0,0,0);
         sqlite3_exec(g_db, "ALTER TABLE SONG ADD COLUMN ACCENT INTEGER DEFAULT 0;", 0,0,0);
         sqlite3_exec(g_db, "ALTER TABLE SONG ADD COLUMN TITLE_TAG INTEGER;", 0,0,0);
-        sqlite3_exec(g_db, "CREATE INDEX IF NOT EXISTS diskos_song_path ON SONG(PATH);", 0,0,0);
-        sqlite3_exec(g_db,"CREATE TABLE IF NOT EXISTS BOOKS (ID INTEGER PRIMARY KEY autoincrement,"
+        scan_create_indexes(g_db);
+        if(sqlite3_exec(g_db,"CREATE TABLE IF NOT EXISTS BOOKS (ID INTEGER PRIMARY KEY autoincrement,"
             "PATH TEXT UNIQUE, NAME TEXT, TITLE TEXT, ARTIST TEXT, ALBUM TEXT, GENRE TEXT,"
-            "DURATION BIGINT, ADD_TIME INT8);",0,0,0);
+            "DURATION BIGINT, ADD_TIME INT8);",0,0,0) != SQLITE_OK)
+            fprintf(stderr, "scanner: create BOOKS failed: %s\n", sqlite3_errmsg(g_db));
         if(!song_has_col(g_db,"IS_M3U") || !song_has_col(g_db,"M3U_PATH") || !song_has_col(g_db,"ACCENT") || !song_has_col(g_db,"TITLE_TAG")){
             g_scan_err = 1;
             fprintf(stderr, "scanner: SONG schema migration incomplete -> keeping existing library\n");
@@ -1809,9 +1831,11 @@ static void *scan_thread(void *arg){
     g_outcome = ok ? OUT_COMMITTED : (g_cancelled ? OUT_CANCELLED : OUT_FAILED);
     if(ok) g_committed_pending = 1;
     g_total = ok ? g_done : 0;
+    free(g_rows); g_rows=NULL; g_nrows=0; g_rows_cap=0;
+    free(g_cues); g_cues=NULL; g_ncues=0; g_cues_cap=0;
+    free(g_isos); g_isos=NULL; g_nisos=0; g_isos_cap=0;
     g_active=0; g_finished_seq++;
     pthread_mutex_unlock(&g_mu);
-    free(g_rows); g_rows=NULL; g_nrows=0; g_rows_cap=0;
     free(g_ogg_pkt); g_ogg_pkt=NULL;
     ad_scratch_release();
     sd_io_end();

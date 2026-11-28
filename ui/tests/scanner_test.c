@@ -49,6 +49,8 @@ static void make_old_db(void){
         "BIT_RATE INT, SONG_MIMETYPE TEXT, SONG_PRODUCTION_YEAR TEXT, IS_SELECT INT, ALBUM_ARTIST TEXT,"
         "ALBUM_ARTIST_CODE INT);";
     if(sqlite3_exec(db, sql, 0, 0, 0) != SQLITE_OK) fail(sqlite3_errmsg(db));
+    if(sqlite3_exec(db, "CREATE TABLE PLAYLIST_INFO (ID INTEGER PRIMARY KEY AUTOINCREMENT, NAME TEXT, ADD_TIME INT8);", 0, 0, 0) != SQLITE_OK)
+        fail(sqlite3_errmsg(db));
     sqlite3_close(db);
 }
 
@@ -85,6 +87,10 @@ static void scan(void){
     if(scanner_outcome() != SCAN_OUT_COMMITTED){ fprintf(stderr, "outcome=%d\n", scanner_outcome()); fail("outcome"); }
 }
 
+static int has_index(const char *name){
+    return qint("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name=?1;", name) == 1;
+}
+
 int main(void){
     char p[512];
     mkdir(SCAN_ROOT, 0755);
@@ -95,10 +101,22 @@ int main(void){
 
     snprintf(p, sizeof p, "%s/a.wav", SCAN_ROOT); write_wav(p);
     snprintf(p, sizeof p, "%s/UPPER.WAV", SCAN_ROOT); write_wav(p);
+    snprintf(p, sizeof p, "%s/cue.wav", SCAN_ROOT); write_wav(p);
+    snprintf(p, sizeof p, "%s/album.cue", SCAN_ROOT);
+    { FILE *f = fopen(p, "wb"); if(!f) fail(p);
+      fputs("FILE \"cue.wav\" WAVE\n  TRACK 01 AUDIO\n    TITLE \"One\"\n    INDEX 01 00:00:00\n", f); fclose(f); }
     snprintf(p, sizeof p, "%s/Mixed.M4B", SCAN_ROOT);
     { FILE *f = fopen(p, "wb"); if(!f) fail(p); fputs("not a real mp4", f); fclose(f); }
 
     scan();
+    if(!has_index("diskos_song_path") || !has_index("diskos_song_album") || !has_index("diskos_song_artist")
+       || !has_index("diskos_song_album_artist") || !has_index("diskos_song_genre"))
+        fail("SONG indexes missing after scan");
+    if(!has_index("diskos_pli_name")) fail("PLAYLIST_INFO index missing after scan");
+    snprintf(p, sizeof p, "%s/cue.wav", SCAN_ROOT);
+    if(qint("SELECT COUNT(*) FROM SONG WHERE PATH=?1 AND COALESCE(IS_CUE,0)=1;", p) != 1) fail("cue track not imported");
+    if(qint("SELECT COUNT(*) FROM SONG WHERE PATH=?1;", p) != 1) fail("cue track not imported once");
+    snprintf(p, sizeof p, "%s/Mixed.M4B", SCAN_ROOT);
     if(qint("SELECT COUNT(*) FROM SONG WHERE PATH=?1;", p) != 0) fail("uppercase m4b left in SONG");
     if(qint("SELECT COUNT(*) FROM BOOKS WHERE PATH=?1;", p) != 1) fail("uppercase m4b not in BOOKS");
     snprintf(p, sizeof p, "%s/UPPER.WAV", SCAN_ROOT);
