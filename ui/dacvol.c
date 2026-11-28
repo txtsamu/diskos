@@ -28,6 +28,7 @@
 #define LEAVE_RETRY_MS  500
 #define LEAVE_GIVEUP_MS 15000
 #define RECOVER_MS      1000
+#define RECOVER_TRIES   6
 #define KEY_BURST       32
 #define LOG_CODES       6
 
@@ -41,7 +42,8 @@ static struct {
     int level, hold, ref, prev, orig, card, pending_user;
     int need_assert, tries, maxvol_tried;
     unsigned seen_seq;
-    uint32_t last_assert, last_key, last_dbl, persist_due, rec_t;
+    uint32_t last_assert, last_key, last_dbl, persist_due, rec_t, rec_iv;
+    int rec_tries;
     int persist_dirty, keys_open, announce, announce_level;
     struct { int target, player_done, mix_done, after_fallback; uint32_t t0, retry; } leave;
     int logged_codes[LOG_CODES], n_codes;
@@ -373,13 +375,22 @@ static void tick_leave(void){
 static void tick_idle(void){
     if(!E->usb_ready()){
         int marker = cfg_get_int(PREF_PREV, -1);
-        if(marker >= 0 && (!S.rec_t || now_ms() - S.rec_t >= RECOVER_MS)){
+        if(marker >= 0 && S.rec_tries >= 0 && (!S.rec_t || now_ms() - S.rec_t >= S.rec_iv)){
             S.rec_t = now_nonzero(now_ms());
+            if(S.rec_iv == 0) S.rec_iv = RECOVER_MS;
             if(E->player_send(clampi(marker, 0, VOL_MAX)) == 0){
                 cfg_set_int(PREF_PREV, -1);
                 if(E->player_maxvol_restore) E->player_maxvol_restore();
+                S.rec_tries = 0; S.rec_iv = 0;
                 say("dacvol: repaired the Player volume to %d after an unclean exit", marker);
+                return;
             }
+            if(++S.rec_tries >= RECOVER_TRIES){
+                S.rec_tries = -1;
+                say("dacvol: gave up repairing the Player volume after %d tries; the next attach retries", RECOVER_TRIES);
+                return;
+            }
+            S.rec_iv = S.rec_tries <= 2 ? RECOVER_MS : S.rec_tries <= 4 ? 2 * RECOVER_MS : 4 * RECOVER_MS;
         }
         return;
     }
@@ -426,6 +437,9 @@ int dacvol_set_user(int level){
     case ST_LEAVE:
         if(S.leave.player_done) return 0;
         S.leave.target = level; return 1;
+    case ST_IDLE:
+        if(S.rec_tries < 0){ S.rec_tries = 0; S.rec_t = 0; S.rec_iv = 0; }
+        return 0;
     default: return 0;
     }
 }
