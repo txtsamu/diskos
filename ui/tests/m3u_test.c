@@ -77,12 +77,15 @@ static void test_wal(void){
     sqlite3 *c = NULL;
     sqlite3_stmt *st = NULL;
     if(sqlite3_open(MDB_TEST_DB, &c) != SQLITE_OK) exit(2);
-    const char *m = NULL;
+    char mode[16] = "";
     if(sqlite3_prepare_v2(c, "PRAGMA journal_mode;", -1, &st, NULL) == SQLITE_OK){
-        if(sqlite3_step(st) == SQLITE_ROW) m = (const char *)sqlite3_column_text(st, 0);
+        if(sqlite3_step(st) == SQLITE_ROW){
+            const char *m = (const char *)sqlite3_column_text(st, 0);
+            if(m) snprintf(mode, sizeof mode, "%s", m);
+        }
         sqlite3_finalize(st);
     }
-    CHECK(m && !strcmp(m, "wal"), "journal mode is WAL");
+    CHECK(!strcmp(mode, "wal"), "journal mode is WAL");
     sqlite3_close(c);
 }
 
