@@ -190,7 +190,7 @@ static int run_capture(char *const argv[], int use_path, int merge_err, char *bu
     int st = 0, waited = 0;
     while(!waited){ if(waitpid(p, &st, 0) >= 0) waited = 1; else if(errno != EINTR) break; }
     buf[*got < cap ? *got : cap - 1] = 0;
-    return (waited && WIFEXITED(st)) ? WEXITSTATUS(st) : -1;
+    return (!timed_out && waited && WIFEXITED(st)) ? WEXITSTATUS(st) : -1;
 }
 
 int ota_fetch_release(const ota_paths_t *p, char *tag, size_t n, int *has_bundle){

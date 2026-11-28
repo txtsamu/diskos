@@ -156,18 +156,24 @@ int mdb_song_accent(const char *path){
 }
 int mdb_set_song_accent(const char *path, int rgb, const char *cover_key){
     sqlite3 *d = db_w(); if(!d || !path) return 0;
+    pthread_mutex_lock(&g_db_w_mu);
     sqlite3_stmt *st;
-    if(sqlite3_prepare_v2(d, "UPDATE SONG SET ACCENT=?, ACCENT_KEY=? WHERE PATH=?;", -1, &st, NULL) != SQLITE_OK) return 0;
+    if(sqlite3_prepare_v2(d, "UPDATE SONG SET ACCENT=?, ACCENT_KEY=? WHERE PATH=?;", -1, &st, NULL) != SQLITE_OK){
+        pthread_mutex_unlock(&g_db_w_mu);
+        return 0;
+    }
     sqlite3_bind_int(st, 1, rgb);
     if(cover_key && cover_key[0]) sqlite3_bind_text(st, 2, cover_key, -1, SQLITE_STATIC); else sqlite3_bind_null(st, 2);
     sqlite3_bind_text(st, 3, path, -1, SQLITE_STATIC);
     int rc = sqlite3_step(st);
     int changed = sqlite3_changes(d);
     sqlite3_finalize(st);
+    pthread_mutex_unlock(&g_db_w_mu);
     return rc == SQLITE_DONE && changed > 0;
 }
 int mdb_song_accent_fresh(const char *path, const char *cover_key){
     sqlite3 *d = db_w(); if(!d || !path || !cover_key || !cover_key[0]) return 0;
+    pthread_mutex_lock(&g_db_w_mu);
     sqlite3_stmt *st; int rgb = 0, fresh = 0, legacy = 0;
     if(sqlite3_prepare_v2(d, "SELECT ACCENT, ACCENT_KEY FROM SONG WHERE PATH=? LIMIT 1;", -1, &st, NULL) == SQLITE_OK){
         sqlite3_bind_text(st, 1, path, -1, SQLITE_STATIC);
@@ -184,6 +190,7 @@ int mdb_song_accent_fresh(const char *path, const char *cover_key){
         fresh = (sqlite3_step(st) == SQLITE_DONE);
         sqlite3_finalize(st);
     }
+    pthread_mutex_unlock(&g_db_w_mu);
     return fresh;
 }
 int mdb_prewarm_next(int after_id, int *id, char *path, int cap){
@@ -330,8 +337,8 @@ static int in_query(char *sql, int cap, const char *head, int n, const char *tai
 }
 int mdb_song_paths(const int *ids, int n, char *out, int stride, int cap){
     if(!ids || !out || n <= 0 || cap <= 0 || stride < cap) return 0;
-    sqlite3 *d = db(); if(!d) return 0;
     for(int i = 0; i < n; i++) out[(size_t)i * (size_t)stride] = 0;
+    sqlite3 *d = db(); if(!d) return 0;
     int filled = 0;
     for(int base = 0; base < n; base += MDB_IN_CHUNK){
         int cnt = n - base; if(cnt > MDB_IN_CHUNK) cnt = MDB_IN_CHUNK;

@@ -41,7 +41,7 @@ static unsigned g_gate_seq;
 static _Atomic int g_sd_hold = 0;
 static _Atomic int g_launch_verdict = -1;
 static _Atomic int g_sd_quiesce = 0;
-static sd_phase_t g_sd_phase = SD_LOCAL;
+static _Atomic int g_sd_phase = SD_LOCAL;
 static uint32_t g_sd_deadline;
 static int g_sd_return_mode;
 static int g_sd_reissue;
@@ -154,7 +154,8 @@ void sd_quiesce_begin(void){
 }
 void sd_quiesce_end(void){
     atomic_store(&g_sd_quiesce, 0);
-    if(g_sd_phase == SD_LOCAL && !g_sd_hold){ set_writable(1); sd_io_resume(); }
+    int p = atomic_load(&g_sd_phase);
+    if((p == SD_LOCAL || p == SD_MOUNTING) && !atomic_load(&g_sd_hold)){ set_writable(1); sd_io_resume(); }
 }
 
 void sd_hold(void){ g_sd_hold = 1; }

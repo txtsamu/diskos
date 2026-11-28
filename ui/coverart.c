@@ -62,6 +62,7 @@ static unsigned decode_enter_prewarm(void)
     if(g_fg_decoding || g_pw_decoding){ pthread_mutex_unlock(&g_decode_mu); return 0; }
     g_pw_decoding = 1;
     unsigned tok = ++g_pw_token;
+    if(tok == 0) tok = ++g_pw_token;
     pthread_mutex_unlock(&g_decode_mu);
     return tok;
 }
@@ -130,17 +131,22 @@ static void *art_worker(void *arg)
                if(E.cache_key(job.track, fp0, sizeof fp0) != 0) fp0[0] = 0; }
         else { int have_fp = E.cache_key(job.track, fp0, sizeof fp0) == 0;
                decode_enter_foreground();
-               rc = job.online_only ? -1 : E.decode(job.track, job.out, job.tout, job.bout, 1, my_gen);
-               char np[300];
-               if(rc != 0 && rc != -2 && job.online && E.net_have(job.artist, job.album, job.title, np, sizeof np)){
-                   if(E.net_touch(np)){
-                       rc = E.decode(np, job.out, job.tout, job.bout, 1, my_gen);
-                       from_net = rc == 0;
-                       int ex = E.decode_exit();
-                       if(rc != 0 && (ex == 3 || ex == 4 || ex == 5)) E.net_reject(np);
+               if(!job.online_only && E.cache_get(job.track, job.out, job.tout, job.bout) == 0){
+                   rc = 0;
+                   if(!have_fp && E.cache_key(job.track, fp0, sizeof fp0) != 0) fp0[0] = 0;
+               } else {
+                   rc = job.online_only ? -1 : E.decode(job.track, job.out, job.tout, job.bout, 1, my_gen);
+                   char np[300];
+                   if(rc != 0 && rc != -2 && job.online && E.net_have(job.artist, job.album, job.title, np, sizeof np)){
+                       if(E.net_touch(np)){
+                           rc = E.decode(np, job.out, job.tout, job.bout, 1, my_gen);
+                           from_net = rc == 0;
+                           int ex = E.decode_exit();
+                           if(rc != 0 && (ex == 3 || ex == 4 || ex == 5)) E.net_reject(np);
+                       }
                    }
+                   if(rc == 0 && have_fp && !from_net) E.cache_put_if(job.track, fp0, job.out, job.tout, job.bout);
                }
-               if(rc == 0 && have_fp && !from_net) E.cache_put_if(job.track, fp0, job.out, job.tout, job.bout);
                decode_leave_foreground(); }
 
         if(rc == 0 && !from_net && !job.is_clear && accent_stale(job.track, fp0))
@@ -325,6 +331,10 @@ static int prewarm_decode(const char *path, const char *key)
 {
     unsigned token = decode_enter_prewarm();
     if(token == 0) return -3;
+    if(E.cache_has(path)){
+        decode_leave_prewarm();
+        return 0;
+    }
     int r = E.decode(path, COVERART_PW_COVER, COVERART_PW_THUMB, COVERART_PW_BACKDROP, 0, E.cancel_gen());
     if(r == 0 && decode_prewarm_owns(token))
         E.cache_put_if(path, key, COVERART_PW_COVER, COVERART_PW_THUMB, COVERART_PW_BACKDROP);

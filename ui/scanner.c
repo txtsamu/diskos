@@ -1033,12 +1033,13 @@ static void upsert_song(const char *path, const char *fname){
         if(g_rows_cap >= SCAN_BATCH){
             scan_rows_flush();
             if(g_scan_err) return;
+        } else {
+            int nc = g_rows_cap ? g_rows_cap * 2 : 16;
+            if(nc > SCAN_BATCH) nc = SCAN_BATCH;
+            void *p = realloc(g_rows, (size_t)nc * sizeof *g_rows);
+            if(!p){ g_scan_err=1; return; }
+            g_rows = p; g_rows_cap = nc;
         }
-        int nc = g_rows_cap ? g_rows_cap * 2 : 16;
-        if(nc > SCAN_BATCH) nc = SCAN_BATCH;
-        void *p = realloc(g_rows, (size_t)nc * sizeof *g_rows);
-        if(!p){ g_scan_err=1; return; }
-        g_rows = p; g_rows_cap = nc;
     }
     scan_row_t *row = &g_rows[g_nrows];
     snprintf(row->path, sizeof row->path, "%s", path);

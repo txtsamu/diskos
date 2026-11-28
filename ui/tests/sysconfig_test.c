@@ -170,7 +170,8 @@ static void test_cli_reads(void){
     g_cap_calls = 0;
     CHECK(cap_get(SC_OUT_DEV, "2\n") == 2, "OUT_DEV 2 with newline");
     CHECK(g_cap_calls == 1 && g_cap_ms == 250, "the caller's timeout reaches the runner");
-    CHECK(strstr(g_cmd, "sqlite3 '") == g_cmd && strstr(g_cmd, g_db) && strstr(g_cmd, "SELECT OUT_DEV FROM SYSCONFIG WHERE ID=1") &&
+    CHECK(strstr(g_cmd, "sqlite3 -cmd '.timeout 3000' '") == g_cmd && strstr(g_cmd, g_db) &&
+          strstr(g_cmd, "SELECT OUT_DEV FROM SYSCONFIG WHERE ID=1") &&
           strstr(g_cmd, "2>/dev/null"), "single-column command names the configured path and column");
     CHECK(cap_get(SC_OUT_DEV, "6") == 6, "OUT_DEV 6 without newline");
     CHECK(cap_get(SC_OUT_DEV, "") == -1, "no output is unreadable");

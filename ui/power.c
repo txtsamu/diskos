@@ -257,6 +257,7 @@ static int read_temp_tenths(int *out){
 }
 void power_tick(uint32_t last_input_ms, int playing){
     static uint32_t last; static int have_last, temp_state;
+    sync_reap_lost();
     power_shutdown_tick();
     { static unsigned pg; static int pg_set; unsigned g = ipc_generation();
       if(pg_set && g != pg) power_shutdown_new_generation();

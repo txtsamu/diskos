@@ -108,7 +108,7 @@ static int parse_row(const char *s, int n, const sc_col_t *cols, int *out){
 int sysconfig_get_many_via(sysconfig_cap_t cap, const sc_col_t *cols, int n, int *out, int timeout_ms){
     if(!cols_ok(cols, n, out) || !cap || strchr(g_path, '\'')) return -1;
     char cmd[SC_CMD_MAX], buf[64] = {0};
-    int len = snprintf(cmd, sizeof cmd, "sqlite3 '%s' \"SELECT ", g_path);
+    int len = snprintf(cmd, sizeof cmd, "sqlite3 -cmd '.timeout 3000' '%s' \"SELECT ", g_path);
     for(int i = 0; i < n && len < (int)sizeof cmd; i++)
         len += snprintf(cmd + len, sizeof cmd - len, "%s%s", i ? "||'|'||" : "", SC[cols[i]].name);
     if(len < (int)sizeof cmd) len += snprintf(cmd + len, sizeof cmd - len, " FROM SYSCONFIG WHERE ID=1\" 2>/dev/null");

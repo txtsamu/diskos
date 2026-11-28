@@ -641,7 +641,7 @@ static long long ad_opus(FILE *f, unsigned char **tags, uint32_t *taglen,
         } else if((flags&4) || (pending && granule!=~0ULL && granule!=0)) goto done;
     }
 done:
-    if(result == 0 || result == AD_DEFERRED){
+    if(!tags && (result == 0 || result == AD_DEFERRED)){
         long long last = ad_opus_last(f, fsz);
         if(last > 0) result = last;
     }
