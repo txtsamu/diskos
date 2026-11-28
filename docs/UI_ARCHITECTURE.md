@@ -168,6 +168,83 @@ The position-advance heuristic moved from `playstate.c` into `playreq.c`. `plays
 `playstate_test.c` are gone; the rule now lives with the only caller, next to the start-failure analysis that reads
 the same samples. `playreq_test.c` covers the behavior.
 
+## Command subprocesses
+
+`command_spawn` owns every child process the UI starts. The interface is one spawn path, one bounded run, one bounded
+capture, one async handle and one deferred reaper:
+
+- `command_spawn()` and `command_spawn_io()` start a child in its own process group, with stdin on `/dev/null`, stdout
+  optionally redirected, and every descriptor above the pass-through closed.
+- `command_run()` waits up to a timeout and kills the whole group on expiry. It never blocks in `waitpid` on a child
+  stuck in D-state.
+- `command_capture()` and `command_capture_shell()` collect bounded stdout, report a truncation flag, and use
+  non-blocking reads so a grandchild holding the pipe cannot stall the caller.
+- `command_child_start()`, `command_child_poll()`, `command_child_abort()`, `command_child_exit()` and
+  `command_child_len()` are the handle-based async path for work that must not block the main thread.
+- `command_reap_sweep()` drains the single deferred pool, fed by `command_abort()`, `command_run_kill()` and
+  `command_child_abort()`. `main.c` sweeps it from a 100 ms timer. Abandoned children are reaped when they exit and
+  never waited on.
+
+`bt.c`, `wifi.c`, `settings.c`, `power.c`, `ota.c`, `dacvol_sys.c`, `debug_ui.c` and `main.c` call this module and keep
+no pid arrays of their own. `wifi.c` and `main.c` no longer import a capture helper from the Bluetooth screen.
+
+Tests: `ui/tests/command_spawn_test.c` (exit codes, capture and truncation, timeout group kill, abort without blocking,
+no zombie after a sweep, descriptor hygiene).
+
+## Touch and rim gestures
+
+`gesture` owns touch geometry, the rim-scroll state machine and screen gesture priority. It is pure C with no LVGL
+include and no screen calls, so the feel rules can be tested on host.
+
+- `main.c` fills a `gest_ctx_t` (screen role, point, monotonic time, keyboard and overlay state, scroller identity and
+  scroll extents, swipe threshold) and calls `gesture_press()`, `gesture_move()` and `gesture_release()`.
+- `gest_result_t` carries a typed action (`GEST_SAVER_WAKE`, `GEST_NP_SEEK_PRESS`, `GEST_RIM_COMMIT`,
+  `GEST_ALBUM_OPEN`, `GEST_QUICK_OPEN`, `GEST_BACK` and so on) plus only the payload that action needs: scroll delta,
+  overscroll, spring distance, album rotation and target object.
+- Release is two phase: `gesture_release_seek()` tells the adapter whether the Now Playing seek consumed the gesture,
+  and `gesture_release(seek_consumed)` returns the remaining routing. The adapter must keep that order.
+- A saver wake press is consumed at press time, and the matching release is swallowed inside the module, so waking the
+  screen cannot also fire a back or quick-settings swipe.
+
+Tests: `ui/tests/gesture_test.c` (edge back, album wall drag, rim candidate and radial rejection, overscroll clamp and
+spring, cover tap versus seek versus navigation).
+
+## Cover art
+
+`coverart` owns the full Cover art lifecycle, not just decoding. `ui.c` supplies a `coverart_want_t` and renders the
+descriptor that comes back.
+
+- `coverart_art_key()` builds the album key from album and directory, or the path itself for a book.
+- `coverart_sync()` compares request identity (path, token, generation), owns the `title_ready` to `online_only`
+  fallback, holds an already-applied key, and returns `IDLE`, `HOLD`, `LOADING` or `CLEAR`.
+- `coverart_take()` returns the next `SHOW` or `CLEAR`, and the two-slot `/tmp/{cover,thumb,backdrop}%d.bmp` ping-pong
+  lives here, so a slot is never handed out while it is displayed.
+- `nowplay_art_applied()` marks an applied art generation. The next `nowplay_publish()` runs the art, track and menu
+  sinks once for it, which replaces the hand-rolled `home_set_art_src` / `home_set_backdrop` / `saver_set_track` /
+  `npmenu_set` fan-out that used to sit in `main.c`.
+
+`ui.c` keeps the LVGL objects and the loading or clear rendering only. `main.c` no longer polls `ui_take_art_applied()`.
+
+Tests: `ui/tests/coverart_test.c`, `ui/tests/nowplay_test.c` (key rules, slot ping-pong, online retry, applied-art
+republish, invisible deferral).
+
+## Database core and playlists
+
+`mdb_core` owns the SQLite handles, the injectable database path, the SD access lease, WAL mode, the busy-timeout
+policy, the schema bootstrap and savepoints. `playlistdb` owns custom playlists, registry sync and M3U import/export,
+including the in-memory suffix index.
+
+- `mdb_core_set_path()` is accepted only before a handle opens, so a host test points the real object files at a temp
+  database instead of macro-overriding `sqlite3_open_v2`.
+- The four handles and their read/write leases stay behind `mdb_core_*` accessors; feature modules do not open SQLite
+  themselves.
+- `musicdb.c` keeps the library index and search, plans and Up Next, audiobooks and the reserved slot, cover art accent
+  and prewarm, the UI read snapshot and PEQ presets.
+- `musicdb.h` includes `mdb_core.h` and `playlistdb.h`, so existing callers keep their names.
+
+Tests: `ui/tests/mdb_core_test.c`, `ui/tests/playlistdb_test.c`, `ui/tests/m3u_test.c`, `ui/tests/uiread_test.c`. The
+`#define sqlite3_open_v2` plus `#include "../musicdb.c"` hack is gone; every one links normal objects.
+
 ## Build and test harness
 
 `ui/tests/Makefile` declares each host test once: `TESTS += name`, then `name_SRCS`, optional `name_DEPS`, `name_DEFS`,
