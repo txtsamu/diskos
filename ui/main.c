@@ -22,6 +22,7 @@
 #include <glob.h>
 #include <linux/input.h>
 #include <net/if.h>
+#include <arpa/inet.h>
 #include "command_spawn.h"
 #include "lvgl/lvgl.h"
 #include "lvgl/src/core/lv_refr_private.h"
@@ -31,7 +32,9 @@
 #include "fb_pan.h"
 #include "controls.h"
 #include "screens.h"
+#include "splash.h"
 #include "screens_ui.h"
+#include "playctl.h"
 #include "outroute.h"
 #include "dacvol_sys.h"
 #include "usbhid.h"
@@ -51,6 +54,7 @@
 #include "booksess.h"
 #include "handoff.h"
 #include "anim.h"
+#include "gesture.h"
 #include "ipc.h"
 #include "opustitle_worker.h"
 #include "fwcaps.h"
@@ -70,6 +74,8 @@
 #include "playerset.h"
 #include "vbus.h"
 #include "bootlog.h"
+#include "wifisup.h"
+#include "wifi.h"
 
 void mclock_sync(int backlight_on);
 void ui_np_title_scroll(int visible);
@@ -112,9 +118,6 @@ static lv_obj_t   *g_dbgdot = NULL;
 static int         g_dbg = 0;
 
 #define SWIPE_THRESH_DEFAULT 60
-#define BACK_START_MAX_X 64
-#define NP_NAV_DIST 95
-#define NP_NAV_STRAIGHT 3
 static int g_swipe_thresh = SWIPE_THRESH_DEFAULT;
 
 int ui_get_swipe_thresh(void){ return g_swipe_thresh; }
@@ -243,7 +246,6 @@ static void status_poll_cb(lv_timer_t *t){
 }
 void ui_status_refresh(void){ status_poll_cb(NULL); }
 
-static int run_bounded(char *const argv[], int timeout_ms);
 static void hwclock_save_tick(lv_timer_t *t);
 
 void ui_set_output(int spdif){  if(spdif<0) return; outroute_pick(spdif ? OUT_SPDIF : OUT_INTERNAL, OUTROUTE_SETTING); }
@@ -333,15 +335,12 @@ static int usbdbg_env_spawn(const char *verb){
 }
 static int usbdbg_env_reap(int pid){
     int st = 0;
-    pid_t w = waitpid((pid_t)pid, &st, WNOHANG);
-    if(w == 0) return USBDBG_RUNNING;
-    if(w < 0) return 255;
+    int r = command_poll((pid_t)pid, &st);
+    if(r == 0) return USBDBG_RUNNING;
+    if(r < 0) return 255;
     return WIFEXITED(st) ? WEXITSTATUS(st) : 255;
 }
-static void usbdbg_env_abort(int pid){
-    kill(-(pid_t)pid, SIGKILL); kill((pid_t)pid, SIGKILL);
-    for(int k = 0; k < 20; k++){ if(waitpid((pid_t)pid, NULL, WNOHANG) != 0) break; usleep(10000); }
-}
+static void usbdbg_env_abort(int pid){ command_abort((pid_t)pid); }
 static void env_switch_toast(const char *msg){ if(modes_busy_note(msg)) return; ui_toast(msg); }
 static const struct usbdbg_env g_usbdbg_env = {
     .now = lv_tick_get, .spawn = usbdbg_env_spawn, .reap = usbdbg_env_reap, .abort = usbdbg_env_abort,
@@ -386,18 +385,7 @@ static pid_t env_restart_spawn(const char *cmd){
     return command_spawn(&p, argv) == 0 ? p : -1;
 }
 static int env_restart_wait(pid_t pid, int *status){ return (int)waitpid(pid, status, WNOHANG); }
-static void defer_reap_add(pid_t p);
-static void env_restart_kill(pid_t pid){
-    if(pid <= 0) return;
-    kill(-pid, SIGKILL);
-    kill(pid, SIGKILL);
-    for(int i = 0; i < 30; i++){
-        pid_t w = waitpid(pid, NULL, WNOHANG);
-        if(w == pid || (w < 0 && errno == ECHILD)) return;
-        usleep(10000);
-    }
-    defer_reap_add(pid);
-}
+static void env_restart_kill(pid_t pid){ command_abort(pid); }
 static pid_t env_save_clock(void){
     ui_timekeep_save_now();
     return env_restart_spawn("hwclock -w 2>/dev/null");
@@ -407,7 +395,7 @@ static int env_reboot_device(void){
     sync();
     reboot(RB_AUTOBOOT);
     char *a[] = { "reboot", NULL };
-    return run_bounded(a, 5000) == 0;
+    return command_run(a, 5000) == 0;
 }
 static void env_card_wait(void){ usleep(100000); }
 static const struct card_env g_card_env = {
@@ -422,6 +410,92 @@ static const struct restart_env g_restart_env = {
     .stop_readers = env_stop_readers, .save_clock = env_save_clock,
     .spawn = env_restart_spawn, .wait = env_restart_wait, .kill = env_restart_kill,
     .reboot = env_reboot_device, .unmount_card = card_unmount, .toast = ui_toast,
+};
+static int wifisup_env_capture(const char *cmd, char *out, size_t cap, int timeout_ms){
+    size_t n = 0;
+    command_capture_shell(cmd, out, cap, &n, NULL, timeout_ms);
+    return (int)n;
+}
+static int wifisup_env_syscap(const char *cmd, char *out, int cap, int timeout_ms){
+    return wifisup_env_capture(cmd, out, (size_t)cap, timeout_ms);
+}
+static int wifisup_env_saved_wifi(int timeout_ms){
+    return sysconfig_get_via(wifisup_env_syscap, SC_WIFI_STATUS, timeout_ms);
+}
+static int wifisup_env_saved_radios(int *wifi, int *bt, int timeout_ms){
+    static const sc_col_t cols[2] = { SC_WIFI_STATUS, SC_BT_STATUS };
+    int v[2];
+    if(sysconfig_get_many_via(wifisup_env_syscap, cols, 2, v, timeout_ms) != 2) return 0;
+    *wifi = v[0]; *bt = v[1];
+    return 1;
+}
+static pid_t g_wifi_up_pid;
+static int wifisup_env_radio_up(int absent){
+    if(g_wifi_up_pid > 0 && command_poll(g_wifi_up_pid, NULL) != 0) g_wifi_up_pid = 0;
+    if(absent < 0) return -1;
+    if(!absent){
+        char *argv[] = { "/bin/sh", "-c", "rfkill unblock wifi; ifconfig wlan0 up; "
+            "wpa_supplicant -B -i wlan0 -c /usr/data/wpa_supplicant.conf >/dev/null 2>&1", NULL };
+        return command_run(argv, 2000);
+    }
+    if(g_wifi_up_pid > 0) return -1;
+    char *argv[] = { "/bin/sh", "-c", ". /usr/bin/wifi_up.sh; wait", NULL };
+    if(command_spawn(&g_wifi_up_pid, argv) != 0){ g_wifi_up_pid = 0; return -1; }
+    return 0;
+}
+static int wifisup_env_radio_down(void){
+    char *argv[] = { "/bin/sh", "-c", "/usr/bin/wifi_down.sh >/dev/null 2>&1", NULL };
+    pid_t pid;
+    if(command_spawn(&pid, argv) != 0) return -1;
+    command_reap_add(pid);
+    return 0;
+}
+static int wifisup_env_run(const char *cmd){
+    char *argv[] = { "/bin/sh", "-c", (char *)cmd, NULL };
+    return command_run(argv, 2000);
+}
+static int wifisup_env_ipv4(void){
+    int fd = socket(AF_INET, SOCK_DGRAM, 0); if(fd < 0) return -1;
+    struct ifreq req; memset(&req, 0, sizeof req); strcpy(req.ifr_name, "wlan0");
+    int flags = ioctl(fd, SIOCGIFFLAGS, &req);
+    int up = flags == 0 && (req.ifr_flags & IFF_UP);
+    int rc = ioctl(fd, SIOCGIFADDR, &req), err = errno; close(fd);
+    if(!up) return -1;
+    if(rc < 0) return err == EADDRNOTAVAIL ? 0 : -1;
+    return ((struct sockaddr_in *)&req.ifr_addr)->sin_addr.s_addr != 0;
+}
+static pid_t wifisup_env_event_spawn(const char *path){
+    char *argv[] = { "/usr/sbin/wpa_cli", "wpa_cli", "-i", "wlan0", "-a", (char *)path, NULL };
+    pid_t pid;
+    return command_spawn_lifetime(&pid, argv) == 0 ? pid : -1;
+}
+static int wifisup_env_event_poll(pid_t pid){ return command_poll(pid, NULL); }
+static void wifisup_env_event_abort(pid_t pid){ kill(pid, SIGTERM); }
+static uint32_t wifi_inactive_time(void){ return lv_display_get_inactive_time(NULL); }
+static void wifisup_env_cfg_set(const char *key, int value){ cfg_set_int(key, value); }
+static void wifisup_env_player_probe(const char *frame){ (void)ipc_send_probe(frame); }
+static int wifisup_env_screen_is(int kind){
+    if(kind == WIFISUP_SCREEN_WIFI) return screen_current() == SCR_WIFI;
+    if(kind == WIFISUP_SCREEN_WIFI_INFO) return screen_current() == SCR_WIFI_INFO;
+    return screen_current() != SCR_WIFI && screen_current() != SCR_WIFI_INFO;
+}
+static const struct wifisup_env g_wifisup_env = {
+    .now = lv_tick_get, .inactive_time = wifi_inactive_time,
+    .screen_id = screen_current, .screen_is = wifisup_env_screen_is,
+    .backlight_on = ui_screen_backlight_on,
+    .conn_active = wifi_ui_conn_active, .scan_active = wifi_ui_scan_active,
+    .current_ssid = wifi_ui_ssid,
+    .cfg_get = cfg_get_int, .cfg_set = wifisup_env_cfg_set,
+    .saved_wifi = wifisup_env_saved_wifi, .saved_radios = wifisup_env_saved_radios,
+    .player_generation = ipc_generation, .player_rx_frames = ipc_rx_frames,
+    .player_probe = wifisup_env_player_probe,
+    .bt_radio_on = bt_radio_on, .radio_boot_arbitration = fw_has_radio_boot_arbitration,
+    .capture = wifisup_env_capture, .run = wifisup_env_run,
+    .radio_up = wifisup_env_radio_up, .radio_down = wifisup_env_radio_down,
+    .ipv4 = wifisup_env_ipv4, .signal = kill,
+    .event_spawn = wifisup_env_event_spawn, .event_poll = wifisup_env_event_poll,
+    .event_abort = wifisup_env_event_abort,
+    .toast = ui_toast, .scan_fill = wifi_ui_scan_fill, .info_refresh = wifi_ui_info_refresh,
 };
 static void np_sink_view(const player_view_t *view, const player_evidence_t *ev, int playing){ (void)playing; ui_update(view, ev); }
 static void np_sink_home(const player_view_t *view, int playing){
@@ -551,8 +625,14 @@ static void opus_title_tick(void){
 }
 void ui_note_transport_sent(void){ playreq_note_transport(ipc_generation(), lv_tick_get()); }
 static int startup_player_old(void){ return outroute_player_age_s() >= 12.0; }
+static int cap_bounded(const char *cmd, char *out, int cap, int timeout_ms){
+    size_t len = 0;
+    int truncated = 0;
+    command_capture_shell(cmd, out, (size_t)cap, &len, &truncated, timeout_ms);
+    return (int)len;
+}
 static int startup_saved_bt_route(void){
-    int dev = sysconfig_get_via(ui_run_cap_bounded, SC_OUT_DEV, 250);
+    int dev = sysconfig_get_via(cap_bounded, SC_OUT_DEV, 250);
     if(dev == 2) return 1;
     if(dev == 6 || dev == 4) return 0;
     return -1;
@@ -560,9 +640,9 @@ static int startup_saved_bt_route(void){
 static int startup_connected_sink(const char *mac){
     if(cfg_get_int("bt_on", 0) != 1) return 0;
     char buf[2048] = {0};
-    ui_run_cap_bounded("if ! pidof bluealsa >/dev/null 2>&1; then echo DISKOS_NO_BLUEALSA; "
-                       "else bluealsa-cli list-pcms 2>/dev/null && printf '\\nDISKOS_LIST_DONE\\n'; fi",
-                       buf, sizeof buf, 250);
+    command_capture_shell("if ! pidof bluealsa >/dev/null 2>&1; then echo DISKOS_NO_BLUEALSA; "
+                          "else bluealsa-cli list-pcms 2>/dev/null && printf '\\nDISKOS_LIST_DONE\\n'; fi",
+                          buf, sizeof buf, NULL, NULL, 250);
     if(strstr(buf, "DISKOS_NO_BLUEALSA\n")) return 0;
     if(!strstr(buf, "DISKOS_LIST_DONE\n")) return -1;
     if(!mac || !mac[0]) return strstr(buf, "a2dpsrc") != NULL;
@@ -597,15 +677,9 @@ static void localplayer_workmode_cb(lv_timer_t *t){
     case SESSION_STARTUP_WAIT:  break;
     }
 }
-static int g_books_migrated = 0;
-static int books_ensure_migrated(void){
-    if(g_books_migrated) return 1;
-    if(mdb_migrate_books()){ g_books_migrated = 1; return 1; }
-    return 0;
-}
 static void migrate_books_retry_cb(lv_timer_t *t){
     static uint32_t backoff_ms = 3000;
-    if(books_ensure_migrated()){ backoff_ms = 3000; lv_timer_del(t); return; }
+    if(playctl_ensure_books_migrated()){ backoff_ms = 3000; lv_timer_del(t); return; }
     backoff_ms = backoff_ms < 15000u ? backoff_ms * 2u : 30000u;
     lv_timer_set_period(t, backoff_ms);
 }
@@ -674,116 +748,34 @@ static const struct dacvol_env g_dacvol_env = {
     .key_active = dacvol_sys_key_active, .key_poll = dacvol_sys_key_poll,
     .keys_adjust_volume = dacvol_env_keys_adjust_volume, .single_click_volume = dacvol_env_single_click_volume, .long_press_volume = dacvol_env_long_press_volume, .user_cap = dacvol_env_user_cap, .log = dacvol_env_log,
 };
-void ui_disarm_book_eoc(void);
-static int g_book_single_mode = 0;
-static int ui_play_list_ex(int list_type, const char *name, int pos1, int build_idx){
-    { const char *why = admit_check(ADMIT_PLAYER_COMMAND); if(why){ ui_toast(why); return 0; } }
-    if(list_type != 5 && !books_ensure_migrated()){ ui_toast("Library is finishing setup - try again"); return 0; }
-    ui_cancel_book_resume();
-    ui_disarm_book_eoc();
-    booksess_hold_off_adopt();
-    if(list_type != 5 && g_book_single_mode){
-        playerset_send_play_mode(cfg_get_int("work_mode", 0));
-        g_book_single_mode = 0;
-    }
-    int sent = playreq_play_list(list_type, name, pos1, build_idx);
-    if(sent < 0){ ui_toast("Couldn't play that list"); return 0; }
-    ui_toast(sent ? "Starting..." : "Couldn't start playback");
-    return sent;
-}
-int ui_play_list(int list_type, const char *name, int pos1){ return ui_play_list_ex(list_type, name, pos1, -1); }
-int ui_play_favorite(int love_id, int pos1){
-    if(love_id <= 0 || pos1 < 1){ ui_toast("Couldn't find that song"); return 0; }
-    char lpath[256];
-    if(!mdb_love_path(love_id, lpath, sizeof lpath)){ ui_toast("Couldn't find that song"); return 0; }
-    return ui_play_list_ex(6, "", pos1, love_id);
-}
-int ui_play_playlist(long pid, int pos){
-    int n = mdb_reserved_slot_set_playlist(pid);
-    if(n <= 0){ ui_toast("Playlist is empty"); return 0; }
-    g_book_single_mode = 0;
-    playerset_send_play_mode(cfg_get_int("work_mode", 0));
-    playreq_reserve_slot();
-    if(pos < 1) pos = 1;
-    int ppos = mdb_reserved_slot_player_pos(pid, pos);
-    if(ppos < 1){ ui_toast("Couldn't find that song"); return 0; }
-    pos = ppos;
-    return ui_play_list(5, "", pos);
-}
-int ui_queue_jump(int ord1){
-    { const char *why = admit_check(ADMIT_PLAYER_COMMAND); if(why){ ui_toast(why); return -1; } }
-    if(playreq_pending()){ ui_toast("Queue is updating - try again"); return -1; }
-    if(ord1 < 1 || ord1 > 0xFFFF) return -1;
-    ui_cancel_book_resume();
-    ui_disarm_book_eoc();
-    return playreq_queue_jump(ord1);
-}
-int ui_play_plan(mdb_plan_t *plan, int song_id){
-    if(!plan || !plan->ids || plan->count <= 0){ ui_toast("Couldn't play that list"); return 0; }
-    if(plan->list_type == 5){
-        if(!mdb_plan_materialize(plan)){ ui_toast("Couldn't play that list"); return 0; }
-        int pos = mdb_plan_pos(plan, song_id);
-        if(pos < 1){ ui_toast("Couldn't find that song"); return 0; }
-        g_book_single_mode = 0;
-        playerset_send_play_mode(cfg_get_int("work_mode", 0));
-        playreq_reserve_slot();
-        return ui_play_list_ex(5, "", pos, -1);
-    }
-    if(plan->list_type != 2 && plan->list_type != 3 && plan->list_type != 7){ ui_toast("Couldn't play that list"); return 0; }
-    int pos = mdb_plan_pos(plan, song_id);
-    if(pos < 1){ ui_toast("Couldn't find that song"); return 0; }
-    return ui_play_list_ex(plan->list_type, plan->name, pos, -1);
-}
-static int on_song_play(int id){
-    int lt = 0; char name[256] = "";
-    if(!library_drill_context(&lt, name, sizeof name)){
-        lt = 1; name[0] = 0;
-    }
-    if(lt == 2 && mdb_artist_mode()){
-        mdb_plan_t plan; int ok = 0;
-        if(mdb_artist_plan(name, &plan)){ ok = ui_play_plan(&plan, id); mdb_plan_free(&plan); }
-        else ui_toast("Couldn't play that song");
-        return ok;
-    }
-    int pos = mdb_play_pos(id, lt, name);
-    if(pos < 1 && lt != 1){
-        lt = 1; name[0] = 0;
-        pos = mdb_play_pos(id, 1, "");
-    }
-    if(pos < 1){ ui_toast("Couldn't find that song"); return 0; }
-    return ui_play_list(lt, name, pos);
-}
-int ui_play_song_by_path(const char *path){
-    if(!path || !*path) return 0;
-    int id = mdb_song_id_by_path(path);
-    if(id <= 0){ ui_toast("Not in library"); return 0; }
-    int pos = mdb_play_pos(id, 1, "");
-    if(pos < 1){ ui_toast("Couldn't find that song"); return 0; }
-    return ui_play_list(1, "", pos);
-}
+static const char *playctl_env_admit(void){ return admit_check(ADMIT_PLAYER_COMMAND); }
+static int playctl_env_work_mode(void){ return cfg_get_int("work_mode", 0); }
+static const struct playctl_env g_playctl_env = {
+    .admit = playctl_env_admit, .toast = ui_toast,
+    .cancel_book_resume = ui_cancel_book_resume, .disarm_book_eoc = ui_disarm_book_eoc,
+    .book_hold_off_adopt = booksess_hold_off_adopt, .book_begin = booksess_begin,
+    .work_mode = playctl_env_work_mode, .set_play_mode = playerset_send_play_mode,
+    .migrate_books = mdb_migrate_books,
+    .play_list = playreq_play_list, .reserve_slot = playreq_reserve_slot,
+    .clear_playreq = playreq_clear, .playreq_pending = playreq_pending,
+    .queue_jump = playreq_queue_jump,
+    .love_path = mdb_love_path, .song_id_by_path = mdb_song_id_by_path,
+    .play_pos = mdb_play_pos, .reserved_set_book = mdb_reserved_slot_set,
+    .reserved_set_playlist = mdb_reserved_slot_set_playlist,
+    .reserved_player_pos = mdb_reserved_slot_player_pos,
+    .plan_materialize = mdb_plan_materialize, .plan_pos = mdb_plan_pos, .plan_free = mdb_plan_free,
+    .artist_mode = mdb_artist_mode, .artist_plan = mdb_artist_plan,
+    .drill_context = library_drill_context,
+};
 
 static int book_session_active(void){ return ui_book_active(); }
-
-int ui_play_book(const char *path, long resume_ms){
-    { const char *why = admit_check(ADMIT_PLAYER_COMMAND); if(why){ ui_toast(why); return 0; } }
-    if(!path || !*path) return 0;
-    if(strlen(path) >= BOOKSESS_PATH_MAX - 4){ ui_toast("Path too long"); return 0; }
-    if(!mdb_reserved_slot_set(path)){ ui_toast("Couldn't start book"); return 0; }
-    playreq_reserve_slot();
-    if(playerset_send_play_mode(4) != 0){ ui_toast("Couldn't start book"); return 0; }
-    g_book_single_mode = 1;
-    if(!ui_play_list(5, "", 1)) return 0;
-    playreq_clear();
-    booksess_begin(path, resume_ms);
-    return 1;
-}
 
 static const char *book_env_admit(void){ return admit_check(ADMIT_LOCAL_PLAYBACK); }
 static void book_env_get_state(player_view_t *view, player_evidence_t *ev){ ipc_get_now(view, ev); }
 static int book_env_playpause(void){ return ipc_send_cmd(PLAYER_CMD_PLAYPAUSE); }
 static int book_env_progress(const char *key, long *position_ms){ return mdb_book_progress(key, NULL, 0, position_ms, NULL, NULL); }
 static int book_env_save(const char *key, long position_ms){ return mdb_book_save(key, key, position_ms, 0); }
-static void book_env_adopted(void){ g_book_single_mode = 1; playerset_send_play_mode(4); }
+static void book_env_adopted(void){ playctl_book_adopted(); }
 static int book_env_sleep_action(void){ return cfg_get_int("sleep_action", POWER_SLEEP_PAUSE); }
 static void book_env_sleep_ended(void){ cfg_set_int("sleep_idx", 0); }
 static void book_env_shutdown(void){ power_shutdown_request(); }
@@ -795,11 +787,6 @@ static const struct booksess_env g_booksess_env = {
 };
 static void book_tick(lv_timer_t *t){ (void)t; booksess_tick(); }
 
-static int on_search_play(int id){
-    int pos = mdb_play_pos(id, 1, "");
-    if(pos < 1){ ui_toast("Couldn't find that song"); return 0; }
-    return ui_play_list(1, "", pos);
-}
 static char g_app_exec[256];
 static int  g_app_pending = 0;
 void app_launch(const char *exec){ snprintf(g_app_exec, sizeof g_app_exec, "%s", exec); g_app_pending = 1; }
@@ -829,38 +816,27 @@ static void app_run(const char *exec){
     }
     if(!gpio_gpb_pin()) ui_toast("Note: hold-to-close is unavailable");
     int failed = 0, killed = 0;
-    pid_t pid = -1;
+    command_child_t ch;
     char *argv[] = { (char *)exec, NULL };
-    if(command_spawn(&pid, argv) != 0) pid = -1;
-    if(pid > 0){
-        int status = 0;
-        int grouped = 1;
+    if(command_child_start(&ch, argv, NULL, 0) != 0){
+        failed = 1;
+    } else {
         struct timespec t0 = {0,0}; int holding = 0;
         for(;;){
-            pid_t w = waitpid(pid, &status, WNOHANG);
-            if(w == pid) break;
-            if(w < 0 && errno != EINTR){ failed = 1; break; }
+            int st = command_child_poll(&ch);
+            if(st < 0){ failed = 1; break; }
+            if(st > 0) break;
             if(volup_held()){
                 struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
                 if(!holding){ holding = 1; t0 = now; }
                 else if(now.tv_sec - t0.tv_sec >= 3){
-                    if(grouped) kill(-pid, SIGKILL);
-                    kill(pid, SIGKILL);
-                    int reaped = 0;
-                    for(int k = 0; k < 20; k++){
-                        pid_t kw = waitpid(pid, &status, WNOHANG);
-                        if(kw == pid || (kw < 0 && errno == ECHILD)){ reaped = 1; break; }
-                        usleep(100000);
-                    }
-                    if(!reaped) defer_reap_add(pid);
+                    command_child_abort(&ch);
                     killed = 1; break;
                 }
             } else holding = 0;
             usleep(200000);
         }
-        if(!failed && !killed && WIFEXITED(status) && WEXITSTATUS(status) == 127) failed = 1;
-    } else {
-        failed = 1;
+        if(!failed && !killed && command_child_exit(&ch) == 127) failed = 1;
     }
     lv_obj_invalidate(lv_screen_active());
     lv_refr_now(NULL);
@@ -916,8 +892,6 @@ static void advance_probe_tick(int visible){
     }
 }
 
-static int run_bounded(char *const argv[], int timeout_ms);
-
 static void ipc_connect_retry_cb(lv_timer_t *t){
     static uint32_t backoff_ms = 250;
     static int fast_tries = 0;
@@ -960,13 +934,9 @@ static void crash_log(int sig, siginfo_t *si, void *ucv){
     signal(sig, SIG_DFL); raise(sig);
 }
 
-static volatile sig_atomic_t g_bounded_pgid = 0;
-static volatile sig_atomic_t g_bounded_pid = 0;
-
 static void boot_alarm_handler(int sig){
     (void)sig;
-    if(g_bounded_pgid > 0) kill(-(pid_t)g_bounded_pgid, SIGKILL);
-    if(g_bounded_pid > 0) kill((pid_t)g_bounded_pid, SIGKILL);
+    command_run_kill();
     signal(SIGALRM, SIG_DFL);
     { sigset_t s; sigemptyset(&s); sigaddset(&s, SIGALRM); sigprocmask(SIG_UNBLOCK, &s, NULL); }
     alarm(5);
@@ -974,75 +944,6 @@ static void boot_alarm_handler(int sig){
     (void)write(2, m, sizeof m - 1);
     bootlog_signal_note(m, sizeof m - 1);
     _exit(124);
-}
-
-#define DEFER_REAP_MAX 16
-static pid_t g_defer_reap[DEFER_REAP_MAX];
-static void defer_reap_sweep(void){
-    for(int i = 0; i < DEFER_REAP_MAX; i++){
-        if(g_defer_reap[i] > 0){
-            pid_t w = waitpid(g_defer_reap[i], NULL, WNOHANG);
-            if(w == g_defer_reap[i] || (w < 0 && errno == ECHILD)) g_defer_reap[i] = 0;
-        }
-    }
-}
-static int defer_reap_has_slot(void){
-    for(int i = 0; i < DEFER_REAP_MAX; i++) if(g_defer_reap[i] == 0) return 1;
-    return 0;
-}
-static void defer_reap_add(pid_t p){
-    for(int i = 0; i < DEFER_REAP_MAX; i++) if(g_defer_reap[i] == 0){ g_defer_reap[i] = p; return; }
-}
-
-static int run_bounded(char *const argv[], int timeout_ms){
-    defer_reap_sweep();
-    if(!defer_reap_has_slot()) return -1;
-    sigset_t alrm, prev;
-    sigemptyset(&alrm); sigaddset(&alrm, SIGALRM);
-    sigprocmask(SIG_BLOCK, &alrm, &prev);
-    pid_t pid;
-    int spawn_rc=command_spawn(&pid,argv);
-    if(spawn_rc){
-        sigprocmask(SIG_SETMASK,&prev,NULL);
-        fprintf(stderr,"command spawn failed: %s (%s)\n",argv[0],strerror(spawn_rc));
-        return -1;
-    }
-    int grouped=1;
-    g_bounded_pid = pid;
-    g_bounded_pgid = grouped ? pid : 0;
-    sigprocmask(SIG_SETMASK, &prev, NULL);
-    struct timespec t0; clock_gettime(CLOCK_MONOTONIC, &t0);
-    int rc = -1;
-    for(;;){
-        int status = 0;
-        sigprocmask(SIG_BLOCK, &alrm, NULL);
-        pid_t w = waitpid(pid, &status, WNOHANG);
-        if(w == pid){
-            g_bounded_pid = 0; g_bounded_pgid = 0;
-            sigprocmask(SIG_SETMASK, &prev, NULL);
-            rc = (WIFEXITED(status) && WEXITSTATUS(status)==0) ? 0 : -1; break;
-        }
-        sigprocmask(SIG_SETMASK, &prev, NULL);
-        if(w < 0 && errno != EINTR && errno != ECHILD){ rc = -1; break; }
-        struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
-        long ms = (now.tv_sec - t0.tv_sec)*1000 + (now.tv_nsec - t0.tv_nsec)/1000000;
-        if(ms >= timeout_ms){
-            if(grouped) kill(-pid, SIGKILL);
-            kill(pid, SIGKILL);
-            int reaped = 0;
-            sigprocmask(SIG_BLOCK, &alrm, NULL);
-            for(int k = 0; k < 100; k++){ if(waitpid(pid, &status, WNOHANG) == pid){ reaped = 1; break; } usleep(10000); }
-            if(!reaped) defer_reap_add(pid);
-            g_bounded_pid = 0; g_bounded_pgid = 0;
-            sigprocmask(SIG_SETMASK, &prev, NULL);
-            rc = -1; break;
-        }
-        usleep(10000);
-    }
-    sigprocmask(SIG_BLOCK, &alrm, NULL);
-    g_bounded_pid = 0; g_bounded_pgid = 0;
-    sigprocmask(SIG_SETMASK, &prev, NULL);
-    return rc;
 }
 
 static lv_timer_t *g_t_art, *g_t_lyr, *g_t_wx, *g_t_status;
@@ -1054,34 +955,26 @@ static void polls_set_paused(int paused){
 
 #define RTC_SAVE_TIMEOUT_MS 3000
 static pid_t g_rtc_pid;
-static int g_rtc_grouped;
 static uint32_t g_rtc_t0;
 static void rtc_save_poll(lv_timer_t *t){
     int status = 0;
-    pid_t w = waitpid(g_rtc_pid, &status, WNOHANG);
-    if(w == g_rtc_pid || (w < 0 && errno == ECHILD)){ g_rtc_pid = 0; lv_timer_del(t); return; }
+    if(command_poll(g_rtc_pid, &status) != 0){ g_rtc_pid = 0; lv_timer_del(t); return; }
     if(lv_tick_elaps(g_rtc_t0) < RTC_SAVE_TIMEOUT_MS) return;
-    if(g_rtc_grouped) kill(-g_rtc_pid, SIGKILL);
-    kill(g_rtc_pid, SIGKILL);
-    if(waitpid(g_rtc_pid, &status, WNOHANG) != g_rtc_pid) defer_reap_add(g_rtc_pid);
+    command_abort(g_rtc_pid);
     fprintf(stderr, "rtc save: timed out after %d ms, killed\n", RTC_SAVE_TIMEOUT_MS);
     g_rtc_pid = 0; lv_timer_del(t);
 }
 static void hwclock_save_tick(lv_timer_t *t){
     (void)t;
     if(g_rtc_pid) return;
-    defer_reap_sweep();
-    if(!defer_reap_has_slot()) return;
+    if(command_reap_free() < 1) return;
     pid_t pid = 0;
     char *a[] = { "hwclock", "-w", NULL };
     if(command_spawn(&pid, a) != 0 || pid <= 0) return;
-    g_rtc_grouped = (setpgid(pid, pid) == 0 || (errno == EACCES && getpgid(pid) == pid));
     g_rtc_pid = pid;
     g_rtc_t0 = lv_tick_get();
     if(!lv_timer_create(rtc_save_poll, 100, NULL)){
-        if(g_rtc_grouped) kill(-pid, SIGKILL);
-        kill(pid, SIGKILL);
-        if(waitpid(pid, NULL, WNOHANG) != pid) defer_reap_add(pid);
+        command_abort(pid);
         g_rtc_pid = 0;
     }
 }
@@ -1135,23 +1028,6 @@ static void timekeep_boot(void){
     ui_timekeep_save_now();
 }
 
-int ui_run_bounded(char *const argv[], int timeout_ms){ return run_bounded(argv, timeout_ms); }
-
-#define RIM_R_MIN       146
-#define RIM_R_MAX       182
-#define RIM_REL_R_MIN   122
-#define RIM_COMMIT_TANG 22.0f
-#define RIM_PX_PER_RAD  180.0f
-#define RIM_ALB_PER_RAD 1.5f
-#define RIM_MAX_OVER    34
-enum { RIM_IDLE, RIM_CAND, RIM_OWN };
-static int       rim_state = RIM_IDLE;
-static float     rim_last_ang = 0;
-static int       rim_sx = 0, rim_sy = 0;
-static float     rim_accum = 0;
-static uint32_t  rim_last_ms = 0;
-static lv_obj_t *rim_scroller = NULL;
-static int       rim_cover = 0;
 
 static lv_obj_t *ui_active_scroller(void){
     switch(screen_current()){
@@ -1162,95 +1038,38 @@ static lv_obj_t *ui_active_scroller(void){
         default:          return NULL;
     }
 }
-static float rim_ang(int x, int y){ return atan2f((float)(y-180), (float)(x-180)); }
-static float rim_wrap(float d){ if(d>(float)M_PI) d-=2.0f*(float)M_PI; else if(d<-(float)M_PI) d+=2.0f*(float)M_PI; return d; }
 
-static void rim_press(int x, int y){
-    rim_state = RIM_IDLE; rim_scroller = NULL; rim_cover = 0;
-    int dx=x-180, dy=y-180; float r=sqrtf((float)(dx*dx+dy*dy));
-    if(r < RIM_R_MIN || r > RIM_R_MAX) return;
-    if(screen_current()==SCR_ALBUMWALL){
-        rim_cover=1; rim_sx=x; rim_sy=y; rim_last_ang=rim_ang(x,y);
-        rim_accum=0; rim_last_ms=lv_tick_get(); rim_state=RIM_CAND; return;
+static gesture_t g_gest;
+
+static int gest_screen_of(int scr){
+    switch(scr){
+        case SCR_HOME:       return GEST_SCR_HOME;
+        case SCR_LIBRARY:    return GEST_SCR_LIBRARY;
+        case SCR_NOWPLAYING: return GEST_SCR_NOWPLAYING;
+        case SCR_SAVER:      return GEST_SCR_SAVER;
+        case SCR_QUICK:      return GEST_SCR_QUICK;
+        case SCR_ALBUMWALL:  return GEST_SCR_ALBUMWALL;
+        default:             return GEST_SCR_OTHER;
     }
+}
+
+static void gest_ctx_fill(gest_ctx_t *c, int x, int y){
     lv_obj_t *sc = ui_active_scroller();
-    if(!sc) return;
-    lv_anim_delete(sc, NULL);
-    rim_scroller=sc; rim_sx=x; rim_sy=y; rim_last_ang=rim_ang(x,y);
-    rim_accum=0; rim_last_ms=lv_tick_get(); rim_state=RIM_CAND;
-}
-static int rim_move(int x, int y){
-    if(rim_state==RIM_IDLE) return 0;
-    int rdx=x-180, rdy=y-180; float r=sqrtf((float)(rdx*rdx+rdy*rdy)); if(r<1) r=1;
-    if(rim_state==RIM_CAND){
-        int dx=x-rim_sx, dy=y-rim_sy;
-        float radial = (dx*rdx + dy*rdy)/r;
-        float tang   = fabsf((float)dx*rdy - (float)dy*rdx)/r;
-        if(tang < RIM_COMMIT_TANG || tang < fabsf(radial)) return 0;
-        if(r < RIM_REL_R_MIN){ rim_state=RIM_IDLE; rim_scroller=NULL; return 0; }
-        lv_indev_wait_release(g_touch);
-        if(rim_scroller && rim_scroller == library_scroller()) library_jump_cancel();
-        if(rim_scroller) lv_obj_scroll_to_y(rim_scroller, lv_obj_get_scroll_y(rim_scroller), LV_ANIM_OFF);
-        rim_state=RIM_OWN; rim_last_ang=rim_ang(x,y); rim_last_ms=lv_tick_get(); rim_accum=0;
-        return 1;
+    lv_obj_t *rs = (lv_obj_t *)gesture_scroller(&g_gest);
+    lv_obj_t *meas = rs ? rs : sc;
+    memset(c, 0, sizeof *c);
+    c->screen = gest_screen_of(screen_current());
+    c->x = x; c->y = y; c->now_ms = lv_tick_get();
+    c->keyboard_active = kbinput_active();
+    c->fsart_active = ui_np_fsart_active();
+    c->sleep_overlay = ui_np_overlay_active();
+    c->swipe_thresh = g_swipe_thresh;
+    c->scroller = sc;
+    c->scroller_is_library = sc && sc == library_scroller();
+    if(meas && lv_obj_is_valid(meas)){
+        c->scroll_top = lv_obj_get_scroll_top(meas);
+        c->scroll_bottom = lv_obj_get_scroll_bottom(meas);
     }
-    if(rim_cover){
-        if(screen_current()!=SCR_ALBUMWALL) return 1;
-        if(r < RIM_REL_R_MIN) return 1;
-        float ang=rim_ang(x,y); float dAng=rim_wrap(ang-rim_last_ang); rim_last_ang=ang; rim_last_ms=lv_tick_get();
-        if(dAng > 1.2f || dAng < -1.2f) return 1;
-        albumwall_scroll_rel(dAng * RIM_ALB_PER_RAD);
-        return 1;
-    }
-    if(rim_scroller != ui_active_scroller()) return 1;
-    if(r < RIM_REL_R_MIN) return 1;
-    float ang=rim_ang(x,y); float dAng=rim_wrap(ang-rim_last_ang); rim_last_ang=ang;
-    uint32_t now=lv_tick_get(); uint32_t dt=now-rim_last_ms; rim_last_ms=now;
-    if(dAng > 1.2f || dAng < -1.2f) return 1;
-    float omega = dt>0 ? fabsf(dAng)/((float)dt/1000.0f) : 0.0f;
-    float gain  = 1.0f + omega/4.0f; if(gain>6.0f) gain=6.0f;
-    rim_accum += dAng * RIM_PX_PER_RAD * gain;
-    int step=(int)rim_accum; rim_accum -= (float)step;
-    if(step){
-        int dy  = -step;
-        int top = lv_obj_get_scroll_top(rim_scroller);
-        int bot = lv_obj_get_scroll_bottom(rim_scroller);
-        int roomUp = top>0?top:0, roomDn = bot>0?bot:0;
-        int inb = dy;
-        if(dy>0 && inb >  roomUp) inb =  roomUp;
-        if(dy<0 && inb < -roomDn) inb = -roomDn;
-        if(inb) lv_obj_scroll_by(rim_scroller, 0, inb, LV_ANIM_OFF);
-        int excess = dy - inb;
-        if(excess){
-            int over = excess>0 ? (top<0?-top:0) : (bot<0?-bot:0);
-            int remain = RIM_MAX_OVER - over;
-            if(remain > 0){
-                float damp = 1.0f - (float)over/(float)RIM_MAX_OVER;
-                int add = (int)((float)excess * 0.40f * damp);
-                if(add==0) add = excess>0?1:-1;
-                if(add >  remain) add =  remain;
-                if(add < -remain) add = -remain;
-                lv_obj_scroll_by(rim_scroller, 0, add, LV_ANIM_OFF);
-            }
-        }
-    }
-    if(rim_scroller == library_scroller()) library_scroll_letter_tick();
-    return 1;
-}
-static void rim_spring_back(lv_obj_t *sc){
-    if(!sc || !lv_obj_is_valid(sc)) return;
-    int top = lv_obj_get_scroll_top(sc);
-    int bot = lv_obj_get_scroll_bottom(sc);
-    int dy = 0;
-    if(top < 0)      dy = top;
-    else if(bot < 0) dy = -bot;
-    if(dy) lv_obj_scroll_by(sc, 0, dy, LV_ANIM_ON);
-}
-static int rim_release(void){
-    int owned=(rim_state==RIM_OWN);
-    if(owned && rim_cover)          albumwall_settle();
-    else if(owned && rim_scroller)  rim_spring_back(rim_scroller);
-    rim_state=RIM_IDLE; rim_scroller=NULL; rim_cover=0; return owned;
 }
 
 static int uac_bound(void){
@@ -1268,12 +1087,9 @@ int ui_detect_source_mode(void){
     return 0;
 }
 
-static void launcher_kill_bounded(void){
-    if(g_bounded_pgid > 0) kill(-(pid_t)g_bounded_pgid, SIGKILL);
-    if(g_bounded_pid > 0) kill((pid_t)g_bounded_pid, SIGKILL);
-}
+static void launcher_kill_bounded(void){ command_run_kill(); }
 static const struct launcher_env g_launcher_env = {
-    .sd_exported_to_host = card_exported_to_host, .run_bounded = run_bounded,
+    .sd_exported_to_host = card_exported_to_host, .run_bounded = command_run,
     .rmguard_ensure = rmguard_ensure, .kill_bounded = launcher_kill_bounded,
 };
 
@@ -1282,20 +1098,26 @@ static void sd_degraded_notice_cb(lv_timer_t *t){
     if(sd_held()) ui_toast("SD protection unavailable - library and artwork are off");
 }
 static void sd_features_gate_cb(lv_timer_t *t){
-    static int polls, last_status = 99;
+    static int polls, last_status = 99, opened;
     int status = launch_status_get();
     polls++;
     if(status != last_status){ bootlog_event("sd gate: launch status %d at poll %d", status, polls); last_status = status; }
     sd_gate_t gate = sd_gate_poll(status);
-    if(gate == SD_GATE_WAIT) return;
     if(gate == SD_GATE_OPENED){
         bootlog_event("sd gate: opened at poll %d", polls);
+        opened = 1;
+        lv_timer_set_period(t, 100);
+    }
+    if(opened && !splash_active()){
+        opened = 0;
+        bootlog_event("sd gate: start card and artwork after splash");
         card_coldplug_start();
         ui_art_retry();
         coverart_prewarm_start();
         albumwall_prewarm_seed();
         lv_timer_set_period(t, 5000);
     }
+    if(gate == SD_GATE_WAIT) return;
     if(gate != SD_GATE_DENIED) return;
     bootlog_event("sd gate: DENIED launch_status=%d polls=%d", status, polls);
     bootlog_event_file("launch status file", "/tmp/.diskos_launch_status");
@@ -1313,8 +1135,7 @@ int ui_theme_reload(const char *screen){
     if(outroute_busy()){ ui_toast("Output is switching - try again in a moment"); return -1; }
     if(modes_source_switch_busy()){ ui_toast("Mode is switching - try again in a moment"); return -1; }
     art_kill_all();
-    if(g_bounded_pgid > 0) kill(-(pid_t)g_bounded_pgid, SIGKILL);
-    if(g_bounded_pid > 0) kill((pid_t)g_bounded_pid, SIGKILL);
+    command_run_kill();
     for(int fd = 3; fd < 1024; fd++){ int fl = fcntl(fd, F_GETFD); if(fl >= 0) fcntl(fd, F_SETFD, fl | FD_CLOEXEC); }
     fflush(stderr);
     handoff_signal_reset();
@@ -1327,6 +1148,7 @@ int ui_theme_reload(const char *screen){
     return -1;
 }
 static void pdbg_boot_cb(lv_timer_t *t){ (void)t; debug_boot_restore(); }
+static void command_reap_tick(lv_timer_t *t){ (void)t; command_reap_sweep(); }
 int main(int argc, char **argv){
     { struct sigaction al; memset(&al,0,sizeof al);
       al.sa_handler = boot_alarm_handler; sigemptyset(&al.sa_mask); al.sa_flags = 0;
@@ -1383,8 +1205,8 @@ int main(int argc, char **argv){
       al.sa_handler = boot_alarm_handler; sigemptyset(&al.sa_mask); al.sa_flags = 0;
       sigaction(SIGALRM,&al,NULL); alarm(BOOT_DEADLINE_S); }
     fprintf(stderr,"=== diskos main start argc=%d ===\n", argc); fflush(stderr);
-    sysconfig_work_mode_reset_via(run_bounded, 8000);
-    if(sysconfig_work_mode_confirm_via(run_bounded, 5000) != 0){ sd_hold(); bootlog_event("SD held: WORK_MODE reset unconfirmed"); fprintf(stderr,"WORK_MODE reset UNCONFIRMED -> diskOS SD activity held this boot\n"); fflush(stderr); }
+    sysconfig_work_mode_reset_via(command_run, 8000);
+    if(sysconfig_work_mode_confirm_via(command_run, 5000) != 0){ sd_hold(); bootlog_event("SD held: WORK_MODE reset unconfirmed"); fprintf(stderr,"WORK_MODE reset UNCONFIRMED -> diskOS SD activity held this boot\n"); fflush(stderr); }
     if(!rmguard_ensure()){ sd_hold(); bootlog_event("SD held: SD guard could not be established"); fprintf(stderr,"SD guard could NOT be established -> diskOS SD activity held this boot\n"); fflush(stderr); }
     system("[ -x /usr/data/sshd/start-ssh.sh ] && /usr/data/sshd/start-ssh.sh >/dev/null 2>&1 &");
     (void)fw_os_ver();
@@ -1396,9 +1218,11 @@ int main(int argc, char **argv){
     usbdbg_set_env(&g_usbdbg_env);
     sd_set_env(&g_sd_env);
     card_set_env(&g_card_env);
+    wifisup_set_env(&g_wifisup_env);
     admit_set_env(&g_admit_env);
     booksess_set_env(&g_booksess_env);
     playreq_set_env(&g_playreq_env);
+    playctl_set_env(&g_playctl_env);
     srcswitch_init();
     { unsigned seed=0; FILE *r=fopen("/dev/urandom","rb"); if(r){ if(fread(&seed,1,sizeof seed,r)!=sizeof seed) seed=(unsigned)time(NULL); fclose(r);} else seed=(unsigned)time(NULL); srand(seed); }
     lv_init();
@@ -1417,7 +1241,7 @@ int main(int argc, char **argv){
     settings_apply_startup(!startup_deferred);
     if(boot_br == 0 && !startup_deferred && !fw_power_key_driveable())
         (void)ui_backlight_take_foreign(NULL, NULL);
-    wifi_init_intent();
+    wifisup_init_intent();
     if(access("/tmp/.diskos_radios_reset", F_OK) != 0){
         cfg_set_int("wifi_on", cfg_get_int(CFG_PDBG, 0) ? 1 : 0);
         cfg_set_int("bt_on", 0);
@@ -1426,10 +1250,10 @@ int main(int argc, char **argv){
     }
     fprintf(stderr,"step:screens_init\n");fflush(stderr); screens_init();
     home_set_settings_click_cb(go_settings);
-    library_set_song_click_cb(on_song_play);
-    search_set_song_click_cb(on_search_play);
+    library_set_song_click_cb(playctl_song_click);
+    search_set_song_click_cb(playctl_search_click);
     { char *a[] = { "hwclock", "-s", NULL };
-      run_bounded(a, 6000); }
+      command_run(a, 6000); }
     timekeep_boot();
     lv_timer_create(hwclock_save_tick, 300000, NULL);
     lv_timer_create(clock_tick, 10000, NULL);
@@ -1443,7 +1267,7 @@ int main(int argc, char **argv){
     if(cfg_get_int("weather_on", 1)) weather_fetch_async();
     g_t_lyr = lv_timer_create(lyrics_poll, 500, NULL);
     lv_timer_create(scanner_poll, 500, NULL);
-    if(!books_ensure_migrated())
+    if(!playctl_ensure_books_migrated())
         lv_timer_create(migrate_books_retry_cb, 3000, NULL);
     lv_timer_create(playlist_port_cb, 5000, NULL);
     lv_timer_create(sd_features_gate_cb, 500, NULL);
@@ -1504,6 +1328,7 @@ int main(int argc, char **argv){
         else if(!strcmp(argv[1],"pet")) start = SCR_TAMA;
         else if(!strcmp(argv[1],"dac")) start = SCR_DAC;
     }
+    if(session_entry() != SESSION_RELAUNCH) splash_start();
     screen_show(start);
     lv_obj_invalidate(lv_screen_active());
     lv_refr_now(NULL);
@@ -1514,16 +1339,13 @@ int main(int argc, char **argv){
 
     player_view_t st; player_evidence_t ev;
     lv_indev_state_t prev_ts = LV_INDEV_STATE_RELEASED;
-    int sx=0, sy=0, lastx=0, lasty=0; uint32_t sms=0; int s_press_scr=SCR_HOME;
-    int cover_tap=0;
-    int fsart_touch=0;
-    int sleep_touch=0;
-    int woke = 0;
+    int lastx=0, lasty=0; uint32_t sms=0;
     idlegov_boot(&g_idle, boot_br, startup_deferred, ui_backlight_written(), lv_tick_get());
     if(startup_deferred){ ui_backlight(0); g_screen_off = 1; }
     unsigned last_vol_seq = 0;
     sd_restart_deadline();
     lv_timer_create(srcswitch_tick_cb, 100, NULL);
+    lv_timer_create(command_reap_tick, 100, NULL);
     { void system_ota_health_init(void); system_ota_health_init(); }
     if(session_entry() == SESSION_RELAUNCH){
         if(session_adopt(ipc_generation())){
@@ -1531,7 +1353,6 @@ int main(int argc, char **argv){
             fprintf(stderr, "theme reload: kept route %d, source mode %d (gen %u)\n", outroute_route(), session_source_mode(), ipc_generation()); fflush(stderr);
         }
     }
-    else splash_start();
     if(session_adopt_detected(ipc_generation(), ui_detect_source_mode())){
         outroute_adopt();
         fprintf(stderr, "startup: Player already in USB DAC mode - adopted, no restore (gen %u)\n", ipc_generation()); fflush(stderr);
@@ -1550,7 +1371,16 @@ int main(int argc, char **argv){
       alarm(0);
       signal(SIGALRM, SIG_IGN);
       sigprocmask(SIG_UNBLOCK, &as, NULL); }
+    int splash_ready_sent = 0;
+    int art_held = 0;
     for(;;){
+        if(splash_active()){
+            if(!art_held){ art_held = 1; lv_timer_pause(g_t_art); }
+        } else if(art_held){
+            art_held = 0;
+            lv_timer_resume(g_t_art);
+            ui_art_poll(NULL);
+        }
         if(ipc_take_reconnected()){
             admit_note_player_restart();
             booksess_player_restarted();
@@ -1562,7 +1392,7 @@ int main(int argc, char **argv){
         if(bootstate_take_change()) nowplay_invalidate();
         opus_title_tick();
         ipc_get_now(&st, &ev);
-        wifi_supervise();
+        if(!splash_active()) wifisup_supervise();
         dacvol_tick();
         static int prev_dacvol_owned = 0;
         int dacvol_owned = dacvol_owns_volume();
@@ -1594,17 +1424,9 @@ int main(int argc, char **argv){
         nowplay_publish(&g_nowplay_env, &st, &ev, playing, g_idle.bl_state != 2,
                         g_idle.bl_state != 2 && (g_draw_dark || ui_take_art_force()));
         if(g_idle.bl_state != 2 && g_draw_dark){
-            ui_art_poll(NULL);
+            if(!art_held) ui_art_poll(NULL);
             lv_timer_pause(g_t_art);
             clock_tick(NULL);
-        }
-        if(g_idle.bl_state != 2 && ui_take_art_applied()){
-            home_set_art_src(ui_current_thumb_src());
-            home_set_backdrop(ui_current_backdrop_src());
-            saver_set_track(st.have_track?ipc_display_title(&st):NULL,
-                            st.have_track?st.artist:NULL,
-                            ui_current_backdrop_src(), st.have_track?st.path:NULL);
-            npmenu_set(st.have_track ? &st : NULL, playing, ui_current_thumb_src());
         }
         ui_vinyl_spin(playing && screen_current()==SCR_NOWPLAYING && g_idle.bl_state==0);
         saver_vinyl_spin(playing && screen_current()==SCR_SAVER && g_idle.bl_state != 2);
@@ -1621,8 +1443,9 @@ int main(int argc, char **argv){
         kit_cursor_sync(g_idle.bl_state != 2);
         albumwall_poll_sync(g_idle.bl_state != 2);
         uint32_t wait = lv_timer_handler();
+        if(!splash_ready_sent){ splash_ready_sent = 1; splash_ready(); }
         if(g_idle.bl_state != 2 && g_draw_dark){
-            lv_timer_resume(g_t_art);
+            if(!art_held) lv_timer_resume(g_t_art);
             draw_set_dark(0);
         }
 #ifdef DISKOS_PROFILE
@@ -1644,92 +1467,78 @@ int main(int argc, char **argv){
             if(kbinput_active()){
             } else if(ts==LV_INDEV_STATE_PRESSED && prev_ts==LV_INDEV_STATE_RELEASED){
                 g_idle.last_activity = lv_tick_get();
-                if(screen_current()==SCR_SAVER){
+                gest_ctx_t gc; gest_result_t gr;
+                gest_ctx_fill(&gc, p.x, p.y);
+                if(!gc.fsart_active && !gc.sleep_overlay && gc.screen==GEST_SCR_NOWPLAYING)
+                    gc.cover_hit = ui_np_cover_hit(p.x, p.y);
+                gesture_press(&g_gest, &gc, &gr);
+                if(gr.action==GEST_SAVER_WAKE){
                     if(g_idle.bl_state && !g_idle.pk.player_off){ wake_backlight(ui_effective_brightness()); g_idle.bl_state = 0; g_screen_off = 0; }
                     screen_back();
-                    woke = 1;
                 } else {
-                    sx=p.x; sy=p.y; lastx=p.x; lasty=p.y; sms=lv_tick_get();
+                    lastx=p.x; lasty=p.y; sms=lv_tick_get();
                     g_press_sx = g_press_lx = p.x; g_press_sy = g_press_ly = p.y;
-                    s_press_scr=screen_current();
-                    cover_tap = 0;
-                    fsart_touch = ui_np_fsart_active();
-                    sleep_touch = ui_np_overlay_active();
-                    if(fsart_touch || sleep_touch){
-                    } else if(screen_current()==SCR_NOWPLAYING){
-                        if(ui_np_cover_hit(sx, sy)) cover_tap = 1;
-                        else ui_np_seek_press(sx, sy);
-                    }
-                    else {
-                        rim_press(sx, sy);
-                        if(rim_state==RIM_IDLE && screen_current()==SCR_ALBUMWALL && sx >= BACK_START_MAX_X)
-                            albumwall_drag_begin(sx);
-                    }
-                    fprintf(stderr,"TAP x=%d y=%d\n",sx,sy); fflush(stderr);
+                    if(gr.action==GEST_NP_SEEK_PRESS) ui_np_seek_press(p.x, p.y);
+                    else if(gr.action==GEST_ALBUM_DRAG_BEGIN) albumwall_drag_begin(p.x);
+                    else if(gr.stop_anim && gr.target) lv_anim_delete((lv_obj_t *)gr.target, NULL);
+                    fprintf(stderr,"TAP x=%d y=%d\n",p.x,p.y); fflush(stderr);
                     if(g_dbg && g_dbgdot){
-                        lv_obj_set_pos(g_dbgdot, sx-13, sy-13);
+                        lv_obj_set_pos(g_dbgdot, p.x-13, p.y-13);
                         lv_obj_clear_flag(g_dbgdot, LV_OBJ_FLAG_HIDDEN);
                     }
                 }
             } else if(ts==LV_INDEV_STATE_PRESSED){
                 g_idle.last_activity = lv_tick_get();
                 lastx=p.x; lasty=p.y; g_press_lx=p.x; g_press_ly=p.y;
-                if(screen_current()==SCR_NOWPLAYING && !ui_np_fsart_active() && !sleep_touch) ui_np_seek_move(p.x, p.y);
-                else if(rim_move(p.x, p.y)){ }
-                else if(screen_current()==SCR_ALBUMWALL && rim_state==RIM_IDLE) albumwall_drag(p.x);
+                gest_ctx_t gc; gest_result_t gr;
+                gest_ctx_fill(&gc, p.x, p.y);
+                gesture_move(&g_gest, &gc, &gr);
+                if(gr.consumed){
+                    if(gr.action==GEST_NP_SEEK_MOVE){
+                        ui_np_seek_move(p.x, p.y);
+                    } else {
+                        if(gr.wait_release) lv_indev_wait_release(g_touch);
+                        if(gr.cancel_jump) library_jump_cancel();
+                        if(gr.scroll_to_current && gr.target){
+                            lv_obj_t *sc = (lv_obj_t *)gr.target;
+                            lv_obj_scroll_to_y(sc, lv_obj_get_scroll_y(sc), LV_ANIM_OFF);
+                        }
+                        if(gr.scroll_by) lv_obj_scroll_by((lv_obj_t *)gr.target, 0, gr.scroll_by, LV_ANIM_OFF);
+                        if(gr.overscroll) lv_obj_scroll_by((lv_obj_t *)gr.target, 0, gr.overscroll, LV_ANIM_OFF);
+                        if(gr.library_letter_tick) library_scroll_letter_tick();
+                        if(gr.action==GEST_RIM_ALBUM_SCROLL) albumwall_scroll_rel(gr.album_rel);
+                    }
+                } else if(screen_current()==SCR_ALBUMWALL) albumwall_drag(p.x);
             } else if(ts==LV_INDEV_STATE_RELEASED && prev_ts==LV_INDEV_STATE_PRESSED){
                 if(p.x >= 0 && p.x < 360 && p.y >= 0 && p.y < 360){ lastx = p.x; lasty = p.y; g_press_lx = p.x; g_press_ly = p.y; }
-                if(woke){
-                    woke = 0;
-                } else if(rim_release()){
-                } else {
-                    int dx=lastx-sx, dy=lasty-sy;
-                    int adx=dx<0?-dx:dx, ady=dy<0?-dy:dy;
-                    uint32_t dt=lv_tick_elaps(sms);
-                    int cur=screen_current();
-                    int cover_tap_gesture = cover_tap && adx < 20 && ady < 20;
-                    int lvgl_owned = fsart_touch || cover_tap_gesture || sleep_touch;
-                    int seek_consumed = 0;
-                    if(!lvgl_owned && cur==SCR_NOWPLAYING && !ui_np_fsart_active()){
-                        ui_np_seek_move(lastx, lasty);
-                        seek_consumed = ui_np_seek_release(lastx, lasty);
-                    }
-                    int vert = ady > adx*2, horiz = adx > ady*2;
-                    if(lvgl_owned || ui_np_fsart_active()){
-                        if(fsart_touch && (adx >= 20 || ady >= 20)) ui_np_fsart_close();
-                    } else if(!seek_consumed){
-                    if(cur==SCR_QUICK && vert && dy<0 && ady>=g_swipe_thresh && dt<700){
-                        screen_back();
-                    } else if(cur!=SCR_QUICK && cur!=SCR_SAVER && sy<40 &&
-                              vert && dy>0 && dy>=g_swipe_thresh && dt<700){
-                        screen_show(SCR_QUICK);
-                        quicksettings_refresh(playing);
-                    } else if(cur==SCR_NOWPLAYING){
-                        if(adx >= NP_NAV_DIST && adx > ady*NP_NAV_STRAIGHT && dt<900){
-                            if(dx < 0) screen_show(SCR_NPHUB);
-                            else       screen_back();
-                        }
-                    } else if(cur==SCR_HOME && horiz && dx<0 && adx>=g_swipe_thresh && dt<700){
-                        apps_reload();
-                        screen_show(SCR_APPS);
-                    } else if(cur==SCR_ALBUMWALL && s_press_scr==SCR_ALBUMWALL){
-                        if(sx < BACK_START_MAX_X && horiz && dx>0 && adx>=g_swipe_thresh && dt<700){
-                            albumwall_drag_cancel();
-                            screen_back();
-                        } else if(adx<18 && ady<18 && sx>=100 && sx<=260 && sy>=76 && sy<=214 && dt<900){
-                            albumwall_drag_cancel();
-                            if(dt >= 500) albumwall_play();
-                            else          albumwall_open();
-                        } else {
-                            albumwall_drag(lastx);
-                            albumwall_drag_end();
-                        }
-                    } else if(horiz && dx>0 && adx>=g_swipe_thresh && dt<700 &&
-                              sx < BACK_START_MAX_X){
-                        fprintf(stderr,"BACK swipe sx=%d dx=%d dy=%d dt=%u\n",sx,dx,dy,dt); fflush(stderr);
-                        if(!(cur==SCR_LIBRARY && library_back())) screen_back();
-                    }
-                    }
+                gest_ctx_t gc; gest_result_t gr;
+                gest_ctx_fill(&gc, lastx, lasty);
+                int seek_consumed = 0;
+                if(gesture_release_seek(&g_gest, &gc)){
+                    ui_np_seek_move(lastx, lasty);
+                    seek_consumed = ui_np_seek_release(lastx, lasty);
+                }
+                gesture_release(&g_gest, &gc, seek_consumed, &gr);
+                switch(gr.action){
+                    case GEST_RIM_SETTLE: albumwall_settle(); break;
+                    case GEST_RIM_SPRING:
+                        if(gr.spring_dy && gr.target && lv_obj_is_valid((lv_obj_t *)gr.target))
+                            lv_obj_scroll_by((lv_obj_t *)gr.target, 0, gr.spring_dy, LV_ANIM_ON);
+                        break;
+                    case GEST_FSART_CLOSE: ui_np_fsart_close(); break;
+                    case GEST_QUICK_CLOSE: screen_back(); break;
+                    case GEST_QUICK_OPEN: screen_show(SCR_QUICK); quicksettings_refresh(playing); break;
+                    case GEST_NP_HUB: screen_show(SCR_NPHUB); break;
+                    case GEST_BACK:
+                        fprintf(stderr,"BACK swipe sx=%d dx=%d dy=%d dt=%u\n",g_press_sx,lastx-g_press_sx,lasty-g_press_sy,lv_tick_elaps(sms)); fflush(stderr);
+                        if(!(screen_current()==SCR_LIBRARY && library_back())) screen_back();
+                        break;
+                    case GEST_ALBUM_BACK: albumwall_drag_cancel(); screen_back(); break;
+                    case GEST_ALBUM_OPEN: albumwall_drag_cancel(); albumwall_open(); break;
+                    case GEST_ALBUM_PLAY: albumwall_drag_cancel(); albumwall_play(); break;
+                    case GEST_ALBUM_DRAG: albumwall_drag(lastx); albumwall_drag_end(); break;
+                    case GEST_APPS_OPEN: apps_reload(); screen_show(SCR_APPS); break;
+                    default: break;
                 }
             }
             prev_ts = ts;

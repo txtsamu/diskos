@@ -50,6 +50,18 @@ Changes in this fork since 1.2.1. Flashed and checked on a Snowsky Disc running 
 
 ### Changed
 
+- **Boot splash paints before the first Home frame (`ui/main.c`, `ui/splash.c`, `ui/splash.h`).** `splash_start()` now
+  runs before `screen_show()` and the first `lv_refr_now()`, so the Home screen no longer flashes for about a second
+  on a cold boot. The splash waits for the first main-loop frame and the end of the boot state before fading, and
+  Wi-Fi supervision, SD coldplug, cover art prewarm and the art poll are held back until it closes, which removes the
+  animation stutter.
+- **Process, Wi-Fi, playback, gesture, artwork and database policy now live in their own modules.** `command_spawn`
+  owns bounded capture, async handles and one deferred reaper, which deletes four duplicate pid pools and stops
+  `main.c` and `wifi.c` importing a shell-capture helper from the Bluetooth screen. `wifisup` takes the radio and
+  DHCP lease state machine out of the LVGL Wi-Fi screen. `playctl` owns playback start and restores book single mode
+  when a book start fails. `gesture` owns touch and rim-scroll routing, `coverart` owns art identity and slot
+  ping-pong, and `mdb_core` plus `playlistdb` split the database core and M3U code so host tests link normal objects
+  instead of including `musicdb.c`. No screen, setting or gesture changed.
 - **Faster startup and Working Mode settles (`ui/main.c`, `ui/modes.c`).** The deferred IPC connect retry now
   starts at 250 ms and makes 40 quick attempts before backing off (it used to start at 1 s and double immediately),
   and the boot-state poll runs every 100 ms (was 200 ms). A successful Working Mode switch holds its status line for

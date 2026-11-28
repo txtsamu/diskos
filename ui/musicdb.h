@@ -3,9 +3,11 @@
 #ifndef MUSICDB_H
 #define MUSICDB_H
 
+#include "mdb_core.h"
+#include "playlistdb.h"
+
 #define MDB_MAX_SONGS   1500
 #define MDB_MAX_GROUPS  600
-#define MDB_STR         160
 
 int mdb_ui_read_begin(void);
 void mdb_ui_read_end(void);
@@ -15,20 +17,6 @@ void mdb_ui_read_end(void);
 #define DISKOS_RSV_LISTID -1000
 #define XSTR_(x) #x
 #define XSTR(x) XSTR_(x)
-
-typedef struct {
-    int  id;
-    char title[MDB_STR];
-    char artist[MDB_STR];
-    char artist_group[MDB_STR];
-    char album[MDB_STR];
-    unsigned album_h;
-    char genre[MDB_STR];
-    int  dur_ms;
-    int  track;
-    int  love_id;
-    int  code_artist, code_album, code_genre, code_group;
-} mdb_song_t;
 
 int mdb_load(void);
 int mdb_load_failed(void);
@@ -89,7 +77,6 @@ typedef struct {
 int mdb_player_list_count(void);
 int mdb_upnext(int shuffle, int cur_pos_id, const char *cur_path, mdb_qrow_t *out, int cap, int *more);
 int mdb_queue_row_valid(int base_id, int ord, const char *path);
-int  ui_play_plan(mdb_plan_t *plan, int song_id);
 void mdb_set_artist_mode(int album_artist);
 int  mdb_artist_mode(void);
 int  mdb_artist_missing(const char *key);
@@ -134,30 +121,7 @@ int  mdb_stats_count(int by_recent);
 int  mdb_mostplayed(mdb_song_t *out, int cap);
 int  mdb_recent(mdb_song_t *out, int cap);
 int  mdb_unfavorite(int love_id);
-int  mdb_playlist_sync_registry(void);
-int  mdb_playlist_num(void);
-int  mdb_playlists(char names[][MDB_STR], long *ids, int cap);
-int  mdb_playlists_counted(char names[][MDB_STR], long *ids, int *counts, int cap);
-long mdb_playlist_create(const char *name);
-int  mdb_playlist_add_song(long pid, const char *path);
-int  mdb_playlist_add_song_ex(long pid, const char *path, int *hard_err);
-int  mdb_playlist_remove_at(long pid, int position);
-int  mdb_song_subtrack(const char *path, int pos_id, int *track, int *is_cue, int *is_iso);
-int  mdb_song_subtrack_verified(const char *path, int pos_id, const char *title, int *track, int *is_cue, int *is_iso);   
-int  mdb_playlist_add_subtrack(long pid, const char *path, int track, int *hard_err);
-int  mdb_playlist_add_ids(long pid, const int *ids, int n);
-int  mdb_song_multi(const char *path);
-int  mdb_playlist_has_subtrack(long pid, const char *path, int track);
-int  mdb_playlist_add_group(long pid, const char *col, const char *val);
-int  mdb_playlist_has_song(long pid, const char *path);
-int  mdb_playlist_rename(long pid, const char *name);
-int  mdb_playlist_delete(long pid);
 long mdb_book_scope_set(const char *path);
-int  mdb_playlist_export(long pid, const char *name, char *outname, int cap);
-int  mdb_playlist_songs(long pid, mdb_song_t *out, int cap);
-int  mdb_playlist_count(long pid);
-int  mdb_import_m3u_dir(const char *dir);
-int  mdb_import_m3u_sd(const char *root);
 
 int  mdb_split_artists(const char *raw, char toks[][MDB_STR], int cap);
 

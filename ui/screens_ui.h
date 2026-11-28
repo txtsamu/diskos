@@ -115,11 +115,10 @@ void eqcustom_refresh(void);
 void settings_open_detail(int idx);
 void settings_open_key(const char *key);
 void search_create(lv_obj_t *root);
-int  ui_play_book(const char *path, long resume_ms);
 void ui_create(lv_obj_t *root);
 void ui_update(const player_view_t *st, const player_evidence_t *ev);
 void ui_art_poll(lv_timer_t *t);
-int  ui_take_art_applied(void);
+
 int  ui_np_seek_press(int x, int y);
 int  ui_np_cover_hit(int x, int y);
 void ui_np_seek_line(lv_obj_t *bar);

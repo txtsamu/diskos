@@ -5,6 +5,7 @@
 #include "theme_kit.h"
 #include "lvgl/lvgl.h"
 #include "coverart.h"
+#include "nowplay.h"
 #include "ipc.h"
 #include "admit.h"
 #include "musicdb.h"
@@ -76,10 +77,7 @@ static lv_obj_t *t_elapsed;
 static lv_obj_t *t_remain;
 
 static lv_color_t accent;
-static char last_path[256];
 static char g_stat_path[256];
-static char last_art_key[420];
-static char want_art_key[420];
 static char last_seed_a[IPC_TITLE_CAPACITY];
 static char last_seed_b[160];
 static char cover_src[48];
@@ -89,7 +87,6 @@ static char thumb_src[48];
 static int  thumb_valid;
 static char backdrop_src[48];
 static int  backdrop_valid;
-static int displayed_idx;
 static int32_t shown_progress;
 static int  g_scrubbing;
 static long g_track_dur;
@@ -868,8 +865,6 @@ static void update_accent_seed(const player_view_t *st)
     if(rgb){ accent = theme_accent_from_rgb(rgb); apply_accent(); }
 }
 
-static int g_art_applied = 0;
-
 static int g_np_small_valid, g_np_cover_loading;
 
 void ui_np_cover_changed(void)
@@ -898,17 +893,13 @@ static void clear_art_state(void)
 {
     cover_valid = thumb_valid = backdrop_valid = 0;
     coverdsc_valid = 0;
-    last_art_key[0] = '\0';
     if(backdrop) lv_obj_add_flag(backdrop, LV_OBJ_FLAG_HIDDEN);
     if(cover_note) lv_label_set_text(cover_note, LV_SYMBOL_AUDIO);
     g_np_small_valid = g_np_cover_loading = 0;
     ui_np_cover_changed();
-    g_art_applied = 1;
+    nowplay_art_applied();
 }
 
-static int g_art_title_pending;
-static uint64_t g_art_token;
-static unsigned g_art_generation;
 static void apply_art(const coverart_job_t *job)
 {
     snprintf(cover_src,    sizeof cover_src,    "A:/tmp/cover%d.bmp",    job->idx);
@@ -923,21 +914,19 @@ static void apply_art(const coverart_job_t *job)
         int acc_rgb = coverart_accent(job->track);
         if(acc_rgb){ accent = theme_accent_from_rgb(acc_rgb); apply_accent(); }
     }
-    copy_cstr(last_art_key, sizeof last_art_key, job->art_key);
     if(backdrop && g_np_backdrop_on) {
         lv_image_set_src(backdrop, backdrop_src);
         lv_obj_remove_flag(backdrop, LV_OBJ_FLAG_HIDDEN);
         lv_obj_move_background(backdrop);
     }
-    displayed_idx = job->idx;
-    g_art_applied = 1;
+    nowplay_art_applied();
 }
 
 static void art_request_clear(void)
 {
-    g_art_title_pending = 0;
     g_np_small_valid = 0;
     sharp_cover_set_source("");
+    coverart_invalidate();
     clear_art_state();
     coverart_clear();
 }
@@ -1097,16 +1086,8 @@ static void sleep_click_cb(lv_event_t *e)
     }
 }
 
-static void make_art_key(const player_view_t *st, char *out, int cap)
-{
-    if(mdb_is_book_path(st->path)){ snprintf(out, cap, "%s", st->path); return; }
-    char dir[256]; snprintf(dir, sizeof dir, "%s", st->path);
-    char *slash = strrchr(dir, '/'); if(slash) *slash = '\0'; else dir[0] = '\0';
-    snprintf(out, cap, "%s\n%s", st->album, dir);
-}
-
 static int g_art_force;
-void ui_art_retry(void){ sharp_cover_invalidate(); last_path[0] = '\0'; last_art_key[0] = '\0'; g_art_force = 1; }
+void ui_art_retry(void){ sharp_cover_invalidate(); coverart_invalidate(); g_art_force = 1; }
 void ui_art_redo(void){ ui_art_retry(); }
 int ui_take_art_force(void){ int f = g_art_force; g_art_force = 0; return f; }
 
@@ -1118,90 +1099,51 @@ void ui_np_enter(void)
     if (!strcmp(theme_kit()->id, "bauhaus")) sharp_cover_request();
 }
 
-static void update_cover_for_path(const player_view_t *st, const player_evidence_t *ev)
+static void art_sync_ui(coverart_sync_t sync)
 {
-    int path_changed = strcmp(last_path, st->path) != 0;
-    int identity_changed = ev->playback_token != g_art_token ||
-                           ev->player_generation != g_art_generation;
-    if(path_changed) g_np_small_valid = 0;
-    sharp_cover_set_source(st->path);
-    if(path_changed || identity_changed){
-        g_art_token = ev->playback_token;
-        g_art_generation = ev->player_generation;
-        g_art_title_pending = st->have_track && !st->title_ready &&
-                              cfg_get_int("online_art", 0);
-    }
-    int online_only = 0;
-    if(!path_changed){
-        if(!g_art_title_pending) return;
-        if(!st->have_track){ g_art_title_pending = 0; return; }
-        if(!st->title_ready) return;
-        int missed;
-        if(coverart_busy(&missed)) return;
-        g_art_title_pending = 0;
-        if(!missed || !cfg_get_int("online_art", 0)) return;
-        online_only = 1;
-    }
+    if(sync == COVERART_SYNC_IDLE) return;
     np_sharp_demand();
-    char art_key[420]; make_art_key(st, art_key, sizeof art_key);
-    copy_cstr(want_art_key, sizeof want_art_key, art_key);
-
-    if(st->album[0] && cover_valid && strcmp(last_art_key, art_key) == 0) {
-        g_art_title_pending = 0;
-        copy_cstr(last_path, sizeof(last_path), st->path);
+    if(sync == COVERART_SYNC_HOLD){
         if(cover_note) lv_label_set_text(cover_note, LV_SYMBOL_AUDIO);
         g_np_small_valid = 1; g_np_cover_loading = 0;
         ui_np_cover_changed();
         return;
     }
-
-    copy_cstr(last_path, sizeof(last_path), st->path);
-
-    if(!st->path[0]) { art_request_clear(); return; }
-
+    if(sync == COVERART_SYNC_CLEAR){ art_request_clear(); return; }
     if(cover_note) lv_label_set_text(cover_note, LV_SYMBOL_REFRESH);
     g_np_small_valid = 0; g_np_cover_loading = 1;
     ui_np_cover_changed();
     coverdsc_valid = 0;
+}
 
-    int nidx = displayed_idx ^ 1;
-    coverart_job_t job; memset(&job, 0, sizeof job);
-    job.idx = nidx;
-    copy_cstr(job.track, sizeof job.track, st->path);
-    copy_cstr(job.art_key, sizeof job.art_key, art_key);
-    copy_cstr(job.artist, sizeof job.artist, st->artist);
-    copy_cstr(job.album,  sizeof job.album,  st->album);
-    copy_cstr(job.title,  sizeof job.title,  st->title_ready ? st->title : "");
-    job.online_only = online_only;
-    job.online = st->title_ready && cfg_get_int("online_art", 0);
-    snprintf(job.out,  sizeof job.out,  "/tmp/cover%d.bmp",    nidx);
-    snprintf(job.tout, sizeof job.tout, "/tmp/thumb%d.bmp",    nidx);
-    snprintf(job.bout, sizeof job.bout, "/tmp/backdrop%d.bmp", nidx);
-
-    if(coverart_request(&job) != 0) clear_art_state();
+static void update_cover_for_path(const player_view_t *st, const player_evidence_t *ev)
+{
+    sharp_cover_set_source(st->path);
+    coverart_want_t want; memset(&want, 0, sizeof want);
+    want.have_track  = st->have_track;
+    want.title_ready = st->title_ready;
+    want.online_art  = cfg_get_int("online_art", 0);
+    want.is_book     = mdb_is_book_path(st->path);
+    want.token       = ev->playback_token;
+    want.generation  = ev->player_generation;
+    copy_cstr(want.path,   sizeof want.path,   st->path);
+    copy_cstr(want.artist, sizeof want.artist, st->artist);
+    copy_cstr(want.album,  sizeof want.album,  st->album);
+    copy_cstr(want.title,  sizeof want.title,  st->title);
+    art_sync_ui(coverart_sync(&want));
 }
 
 void ui_art_poll(lv_timer_t *t)
 {
     (void)t;
-    if(g_art_title_pending){
+    if(coverart_pending()){
         player_view_t st; player_evidence_t ev; ipc_get_now(&st, &ev); update_cover_for_path(&st, &ev);
     }
-    if(coverart_online_ready(last_path, cfg_get_int("online_art", 0))) ui_art_retry();
+    if(coverart_online_ready_now(cfg_get_int("online_art", 0))) ui_art_retry();
     coverart_job_t res;
-    coverart_event_t ev = coverart_poll(want_art_key, cfg_get_int("online_art", 0), &res);
+    coverart_event_t ev = coverart_take(&res);
     if(ev == COVERART_CLEAR) clear_art_state();
-    else if(ev == COVERART_SHOW){
-        apply_art(&res);
-        if(res.from_net) last_art_key[0] = '\0';
-    }
-}
-
-int ui_take_art_applied(void)
-{
-    if(!g_art_applied) return 0;
-    g_art_applied = 0;
-    return 1;
+    else if(ev == COVERART_SHOW) apply_art(&res);
 }
 
 void ui_set_accent_config(int mode, int rgb){
@@ -1215,7 +1157,7 @@ void ui_set_accent_config(int mode, int rgb){
     }
     apply_accent();
     g_static_last = g_accent_mode ? g_accent_color : 0xFFFFFFFFu;
-    g_art_applied = 1;
+    nowplay_art_applied();
 }
 
 const char *ui_current_cover_src(void)
@@ -1245,10 +1187,8 @@ void ui_create(lv_obj_t *root)
 
     ui_fonts_init();
     coverart_init();
+    coverart_reset();
     accent = (g_accent_mode == 1) ? theme_accent_from_rgb(g_accent_color) : TC(ACCENT_PRIMARY);
-    last_path[0] = '\0';
-    last_art_key[0] = '\0';
-    want_art_key[0] = '\0';
     last_seed_a[0] = '\0';
     last_seed_b[0] = '\0';
     cover_src[0] = '\0';
@@ -1257,7 +1197,6 @@ void ui_create(lv_obj_t *root)
     thumb_src[0] = '\0';
     thumb_valid = 0;
     backdrop_valid = 0;
-    displayed_idx = 0;
     shown_progress = 0;
 
     lv_obj_clean(scr);
@@ -1555,7 +1494,6 @@ void ui_update(const player_view_t *st, const player_evidence_t *ev)
     mode_refresh(cfg_get_int("work_mode", 0));
 
     if(st == NULL || !st->have_track) {
-        last_path[0] = '\0';
         g_stat_path[0] = '\0';
         update_accent_seed(st);
 

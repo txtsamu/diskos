@@ -5,6 +5,7 @@
 #include "theme_kit.h"
 #include "config.h"
 #include "procnet.h"
+#include "command_spawn.h"
 #include "ui_round.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,7 +31,6 @@ static lv_obj_t *g_list, *g_c_pw, *g_c_serial, *g_k_ssh, *g_ssh, *g_pw, *g_seria
 static int  g_on = 0;
 static char g_pwtext[16] = "";
 
-extern int ui_run_bounded(char *const argv[], int timeout_ms);
 
 static int rnd_alnum(char *out, int n){
     static const char cs[] = "abcdefghijkmnpqrstuvwxyz23456789";
@@ -155,8 +155,8 @@ static int enable_core(const char **why){
     char *h = crypt(pw, setting);
     if(!h || h[0] != '$'){ *why = "Could not hash password - NOT enabled."; return -1; }
     strncpy(g_pwtext, pw, sizeof g_pwtext - 1); g_pwtext[sizeof g_pwtext - 1] = 0;
-    char *a1[] = { DBG, "ssh-on", h, NULL };     ui_run_bounded(a1, 12000);
-    char *a2[] = { DBG, "serial-on", NULL };     ui_run_bounded(a2, 5000);
+    char *a1[] = { DBG, "ssh-on", h, NULL };     command_run(a1, 12000);
+    char *a2[] = { DBG, "serial-on", NULL };     command_run(a2, 5000);
     if(ssh_running()){ pw_store(); g_on = 1; }
     else if(overlay_mounted()){ memset(g_pwtext, 0, sizeof g_pwtext); g_on = 1; }
     else { memset(g_pwtext, 0, sizeof g_pwtext); g_on = 0; }
@@ -173,8 +173,8 @@ static void enable_dbg(void){
 }
 
 static void disable_dbg(void){
-    char *a1[] = { DBG, "ssh-off", NULL };     ui_run_bounded(a1, 12000);
-    char *a2[] = { DBG, "serial-off", NULL };  ui_run_bounded(a2, 5000);
+    char *a1[] = { DBG, "ssh-off", NULL };     command_run(a1, 12000);
+    char *a2[] = { DBG, "serial-off", NULL };  command_run(a2, 5000);
     if(!ssh_running() && !overlay_mounted()){ unlink(PWFILE); memset(g_pwtext, 0, sizeof g_pwtext); g_on = 0; }
     else g_on = 1;
     refresh();
@@ -186,7 +186,7 @@ static void btn_cb(lv_event_t *e){ (void)e; if(g_on) disable_dbg(); else enable_
 static void key_cb(lv_event_t *e){
     int want = lv_obj_has_state(lv_event_get_target_obj(e), LV_STATE_CHECKED);
     char *a[] = { DBG, want ? "key-on" : "key-off", NULL };
-    ui_run_bounded(a, 8000);
+    command_run(a, 8000);
     int up = keyssh_up();
     refresh_key(up == want ? NULL : want ? "Could not start Key SSH (see key-on.log)" : "Key SSH did not stop - try again");
 }
