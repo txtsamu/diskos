@@ -29,8 +29,8 @@ static void emit(uint16_t type, uint16_t code, int32_t value)
 }
 static void syn(void) { emit(EV_SYN, SYN_REPORT, 0); }
 
-static int fx(int x) { return 360 - x; }
-static int fy(int y) { return 360 - y; }
+static int fx(int x) { return 359 - x; }
+static int fy(int y) { return 359 - y; }
 
 static void usage(const char *p)
 {

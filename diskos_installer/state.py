@@ -248,10 +248,11 @@ def stage_stock_generation(src_bin, manifest, progress=None):
         o.flush()
         os.fsync(o.fileno())
     with open(dst + ".tmp", "rb") as f:
-        if f.read(4) != b"hsqs":
-            os.unlink(dst + ".tmp")
-            os.rmdir(d)
-            raise ValueError("refusing to save a non-squashfs stock image (bad magic).")
+        magic = f.read(4)
+    if magic != b"hsqs":
+        os.unlink(dst + ".tmp")
+        os.rmdir(d)
+        raise ValueError("refusing to save a non-squashfs stock image (bad magic).")
     digest = h.hexdigest()
     os.replace(dst + ".tmp", dst)
     _write_file_durable(shafile, (digest + "\n").encode())

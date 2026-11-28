@@ -950,9 +950,9 @@ void mmc_read_partition(uint32_t offset, uint32_t length, const char* fname) {
       ? chunk_size
       : (end - cursor);
 
-    uint32_t start = (uint32_t)time(NULL);
+    uint32_t start = (uint32_t)(monotonic_ms() / 1000);
     mmc_read(cursor, read_size, chunk);
-    uint32_t duration = (uint32_t)time(NULL) - start;
+    uint32_t duration = (uint32_t)(monotonic_ms() / 1000) - start;
 
     cursor += read_size;
 
