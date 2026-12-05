@@ -1,9 +1,12 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Copyright (C) 2026 diskOS contributors */
 #include "screens.h"
 #include "theme_kit.h"
 #include "theme.h"
 #include "config.h"
 #include "outroute.h"
 #include "session.h"
+#include "srcswitch.h"
 #include "power.h"
 #include "vbus.h"
 #include <stdio.h>
@@ -19,8 +22,8 @@ static uint32_t g_last_poll;
 
 static int usb_mode_involved(void){
     int sm = session_source_mode();
-    return outroute_route() == OUT_USB || sm == 1 || sm == 3 ||
-           outroute_saved_usb_audio() || session_saved_source() == 1 || session_saved_source() == 3;
+    return outroute_route() == OUT_USB || sm == SRCSWITCH_MODE_USB_DAC || sm == SRCSWITCH_MODE_USB_STORAGE ||
+           outroute_saved_usb_audio() || session_saved_source() == SRCSWITCH_MODE_USB_DAC || session_saved_source() == SRCSWITCH_MODE_USB_STORAGE;
 }
 static int battery_pct(void){
     FILE *f = fopen("/sys/class/power_supply/cw221X-bat/capacity", "r");

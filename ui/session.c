@@ -6,6 +6,7 @@
 #include "outseq.h"
 #include "playreq.h"
 #include "outroute.h"
+#include "srcswitch.h"
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,9 +30,9 @@ static int g_startup_route_checked = 0;
 void session_init(void){
     if(!getenv(ENV_RELOAD)) return;
     const char *rr = getenv(ENV_ROUTE), *rs = getenv(ENV_SRC);
-    int route = rr ? atoi(rr) : 0, src = rs ? atoi(rs) : 0;
+    int route = rr ? atoi(rr) : 0, src = rs ? atoi(rs) : SRCSWITCH_MODE_LOCAL;
     g_entry = SESSION_RELAUNCH;
-    g_hand.valid = (route != OUT_INTERNAL || src != 0) && route >= OUT_INTERNAL && route <= OUT_USB && src >= 0 && src <= 2;
+    g_hand.valid = (route != OUT_INTERNAL || src != SRCSWITCH_MODE_LOCAL) && route >= OUT_INTERNAL && route <= OUT_USB && src >= SRCSWITCH_MODE_LOCAL && src <= SRCSWITCH_MODE_BT_RECEIVING;
     g_hand.route = route; g_hand.src = src;
     unsetenv(ENV_RELOAD); unsetenv(ENV_ROUTE); unsetenv(ENV_SRC);
 }
@@ -48,9 +49,9 @@ int session_adopt(unsigned gen){
 }
 
 int session_adopt_detected(unsigned gen, int detected){
-    if(g_entry != SESSION_COLD_BOOT || session_source_mode() != 0) return 0;
-    if(detected != 1 || session_saved_source() != 1) return 0;
-    session_set_source_mode(1);
+    if(g_entry != SESSION_COLD_BOOT || session_source_mode() != SRCSWITCH_MODE_LOCAL) return 0;
+    if(detected != 1 || session_saved_source() != SRCSWITCH_MODE_USB_DAC) return 0;
+    session_set_source_mode(SRCSWITCH_MODE_USB_DAC);
     g_adopted_gen = gen;
     return 1;
 }
@@ -65,7 +66,7 @@ void session_handoff_cancel(void){ unsetenv(ENV_RELOAD); unsetenv(ENV_ROUTE); un
 
 #define PREF_SRC "src_mode"
 int  session_saved_source(void){ return cfg_get_int(PREF_SRC, 0); }
-void session_save_source(int mode){ if(mode < 0 || mode > 2) return; cfg_set_int(PREF_SRC, mode); outroute_save_usb_audio(0); }
+void session_save_source(int mode){ if(mode < SRCSWITCH_MODE_LOCAL || mode > SRCSWITCH_MODE_BT_RECEIVING) return; cfg_set_int(PREF_SRC, mode); outroute_save_usb_audio(0); }
 
 static struct { int armed; uint32_t t0; } g_restore;
 void session_restore_arm(uint32_t now_ms){ g_restore.armed = 1; g_restore.t0 = now_ms; }
@@ -73,10 +74,10 @@ session_restore_t session_restore_poll(uint32_t now_ms, int busy, int blocked, i
     if(!g_restore.armed) return SESSION_RESTORE_NONE;
     uint32_t age = now_ms - g_restore.t0;
     int want = session_saved_source(), usb = outroute_saved_usb_audio();
-    if((want != 1 && want != 2 && !usb) || age > 120000){ g_restore.armed = 0; return SESSION_RESTORE_NONE; }
+    if((want != SRCSWITCH_MODE_USB_DAC && want != SRCSWITCH_MODE_BT_RECEIVING && !usb) || age > 120000){ g_restore.armed = 0; return SESSION_RESTORE_NONE; }
     if(age < 15000) return SESSION_RESTORE_WAIT;
-    if(session_source_mode() != 0){ g_restore.armed = 0; return SESSION_RESTORE_NONE; }
-    if(want == 1 || want == 2){
+    if(session_source_mode() != SRCSWITCH_MODE_LOCAL){ g_restore.armed = 0; return SESSION_RESTORE_NONE; }
+    if(want == SRCSWITCH_MODE_USB_DAC || want == SRCSWITCH_MODE_BT_RECEIVING){
         if(busy) return SESSION_RESTORE_WAIT;
         g_restore.armed = 0; if(src) *src = want;
         return SESSION_RESTORE_SOURCE;

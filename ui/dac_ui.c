@@ -6,6 +6,7 @@
 #include "theme_kit.h"
 #include "ipc.h"
 #include "session.h"
+#include "srcswitch.h"
 #include "dacinfo.h"
 #include <stdio.h>
 
@@ -29,7 +30,7 @@ static void set_note(const char *text, int show_btn){
 
 static void refresh(void){
     if(!g_rate) return;
-    if(session_source_mode() != 1){
+    if(session_source_mode() != SRCSWITCH_MODE_USB_DAC){
         show_stream(0);
         set_note("USB DAC mode is off", 1);
         return;

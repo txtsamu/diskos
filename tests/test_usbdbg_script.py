@@ -192,6 +192,23 @@ class UsbDebugScriptTests(unittest.TestCase):
         self.assertFalse(legacy.exists())
         self.assertEqual((self.gadget / 'UDC').read_text().strip(), '13500000.otg_new')
 
+    def test_serial_on_creates_its_state_dir_and_keeps_one_supervisor(self):
+        missing = self.root / 'not-yet-created'
+        env = dict(self.env, DISKOS_SELF=str(missing))
+        self.addCleanup(subprocess.run, ['sh', str(SCRIPT), 'serial-off'], env=env,
+                        capture_output=True, text=True, timeout=60)
+        pid = missing / 'serial.pid'
+        r = subprocess.run(['sh', str(SCRIPT), 'serial-on'], env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, 'on'), r.stderr)
+        first = pid.read_text()
+        r = subprocess.run(['sh', str(SCRIPT), 'serial-on'], env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, 'on'), r.stderr)
+        self.assertEqual(pid.read_text(), first)
+        self.assertEqual(len(subprocess.run(['pgrep', '-f', str(pid)], capture_output=True).stdout.split()), 1)
+        r = subprocess.run(['sh', str(SCRIPT), 'serial-off'], env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.stdout.strip(), 'off')
+        self.assertFalse(pid.exists())
+
     def test_unknown_verb_prints_usage_with_the_usb_verbs(self):
         r = self.sh('nonsense')
         self.assertEqual(r.returncode, 1)

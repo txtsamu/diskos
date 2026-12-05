@@ -4,6 +4,7 @@
 #include "session.h"
 #include "outroute.h"
 #include "bootstate.h"
+#include "srcswitch.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -23,7 +24,7 @@ int admit_settling(void){
 }
 void admit_tick(void){ if(g_settle_armed) (void)admit_settling(); }
 
-static int local_source(void){ return session_source_mode() == 0; }
+static int local_source(void){ return session_source_mode() == SRCSWITCH_MODE_LOCAL; }
 static const char *idle_reason(void){ return E->output_busy() ? REASON_SWITCHING : NULL; }
 static const char *card_reason(void){ return E->local_playback_allowed() ? NULL : bootstate_reason(REASON_LOCAL_FIRST); }
 

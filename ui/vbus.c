@@ -41,8 +41,9 @@ int vbus_plain_charger(void){
     for(size_t i = 0; i < g.gl_pathc; i++){
         FILE *f = fopen(g.gl_pathv[i], "r"); char s[32] = "";
         if(!f) continue;
-        if(fgets(s, sizeof s, f) && strncmp(s, "not attached", 12) != 0) plain = 0;
+        (void)fgets(s, sizeof s, f);
         fclose(f);
+        if(s[0] && strncmp(s, "not attached", 12) != 0) plain = 0;
     }
     globfree(&g);
     return plain;

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Copyright (C) 2026 diskOS contributors */
 #ifndef UI_ROUND_H
 #define UI_ROUND_H
 

@@ -70,6 +70,31 @@ static void test_hwparams(void){
     assert(dacinfo_parse_hwparams("rate: 176400 (176400/1)\n") == 176400);
 }
 
+static void test_reconcile_alsa_active_missed_uevent(void){
+    dac_stream_t uev = {0, DAC_FMT_UNKNOWN};
+    dac_stream_t s = dacinfo_reconcile(uev, 1, 48000);
+    assert(s.rate_hz == 48000 && s.fmt == DAC_FMT_UNKNOWN);
+    s = dacinfo_reconcile(uev, 0, 44100);
+    assert(s.rate_hz == 44100 && s.fmt == DAC_FMT_UNKNOWN);
+}
+
+static void test_reconcile_alsa_closed_clears_stale(void){
+    dac_stream_t uev = {48000, DAC_FMT_PCM};
+    dac_stream_t s = dacinfo_reconcile(uev, 1, 0);
+    assert(s.rate_hz == 0 && s.fmt == DAC_FMT_UNKNOWN);
+    s = dacinfo_reconcile((dac_stream_t){ 96000, DAC_FMT_DSD }, 1, -1);
+    assert(s.rate_hz == 0 && s.fmt == DAC_FMT_UNKNOWN);
+}
+
+static void test_reconcile_alsa_active_valid_uevent(void){
+    dac_stream_t pcm = {96000, DAC_FMT_PCM};
+    dac_stream_t s = dacinfo_reconcile(pcm, 1, 48000);
+    assert(s.rate_hz == 96000 && s.fmt == DAC_FMT_PCM);
+    dac_stream_t dsd = {2822400, DAC_FMT_DSD};
+    s = dacinfo_reconcile(dsd, 1, 48000);
+    assert(s.rate_hz == 2822400 && s.fmt == DAC_FMT_DSD);
+}
+
 static void test_wording(void){
     char b[32];
     dacinfo_format_rate(b, sizeof b, 48000);    assert(!strcmp(b, "48 kHz"));
@@ -88,6 +113,8 @@ static void test_wording(void){
 int main(void){
     test_pcm_stream(); test_dsd_stream(); test_stop_clears_format(); test_rate_alone_keeps_format();
     test_unrelated_uevents_are_ignored(); test_garbage(); test_hwparams(); test_wording();
+    test_reconcile_alsa_active_missed_uevent(); test_reconcile_alsa_closed_clears_stale();
+    test_reconcile_alsa_active_valid_uevent();
     puts("dacinfo_test: ok");
     return 0;
 }

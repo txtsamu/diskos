@@ -14,6 +14,7 @@
 #include <unistd.h>
 #include "outroute.h"
 #include "config.h"
+#include "now.h"
 #include "playerset.h"
 
 #ifndef OUT_USB_CARD
@@ -285,15 +286,16 @@ static void usbgone_tick(void){
         E->toast("Couldn't leave the USB DAC - pick the internal DAC in Settings");
         return;
     }
-    fprintf(stderr, "usb audio: DAC gone - back to the internal DAC (paused)\n"); fflush(stderr);
+    if(!g_usbgone_tries) E->toast("USB DAC disconnected - internal DAC");
+    g_usbgone_tries++;
     if(outroute_pick(OUT_INTERNAL, OUTROUTE_MODE_STAY_PAUSED) == 0){
-        if(!g_usbgone_tries++) E->toast("USB DAC disconnected - internal DAC");
+        fprintf(stderr, "usb audio: DAC gone - back to the internal DAC (paused)\n"); fflush(stderr);
     }
 }
 static void usbw_tick(void){
     if(ipc_generation() != g_osw.gen){ tm_stop(&g_usbw.tm); outroute_reset(); outroute_save_usb_audio(0); E->toast("Player restarted - try again"); notify(); return; }
     if(out_usb_card_ok()){
-        if(!g_usbw.seen) g_usbw.seen = now_ms() ? now_ms() : 1;
+        if(!g_usbw.seen) g_usbw.seen = now_nonzero(now_ms());
         if(!g_usbw.announced){ g_usbw.announced = 1; E->toast("USB DAC connected"); }
         if(elapsed(g_usbw.seen) < OUT_USB_SETTLE_MS) return;
         tm_stop(&g_usbw.tm); out_resume(1); usbgone_start(); notify();
@@ -352,7 +354,7 @@ static void osw_tick(void){
     if(strcmp(st.path, g_osw.path) != 0){ osw_stop("Track changed - try again", 0); return; }
     if(elapsed(g_osw.t0) >= OUT_WAIT_MS){ osw_stop("Player is busy - try again", 0); return; }
     if(E->playing()){ g_osw.quiet0 = 0; g_osw.had_playing = 1; }
-    else if(!g_osw.quiet0) g_osw.quiet0 = now_ms() ? now_ms() : 1;
+    else if(!g_osw.quiet0) g_osw.quiet0 = now_nonzero(now_ms());
     if(g_osw.had_playing && (!g_osw.quiet0 || elapsed(g_osw.quiet0) < OUT_QUIET_MS)){
         return;
     }

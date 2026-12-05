@@ -118,11 +118,12 @@ def load():
         return {}
     try:
         with open(p) as f:
-            return json.load(f)
+            d = json.load(f)
     except ValueError:
         return {"_corrupt": True}
     except OSError:
         return {}
+    return d if isinstance(d, dict) else {"_corrupt": True}
 
 
 def save(d):

@@ -9,6 +9,7 @@
 #include "theme_kit.h"
 #include "config.h"
 #include "session.h"
+#include "srcswitch.h"
 #include "radio.h"
 #include <stdio.h>
 #include <string.h>
@@ -792,7 +793,7 @@ static uint32_t    g_bootoff_start;
 static void bootoff_poll_cb(lv_timer_t *t){
     (void)t;
     static uint32_t last_off;
-    int done = cfg_get_int("bt_on", 0) == 1 || session_saved_source() == 2 || lv_tick_elaps(g_bootoff_start) > 30000;
+    int done = cfg_get_int("bt_on", 0) == 1 || session_saved_source() == SRCSWITCH_MODE_BT_RECEIVING || lv_tick_elaps(g_bootoff_start) > 30000;
     if(!done && bt_radio_on() && (!last_off || lv_tick_elaps(last_off) >= 6000)){
         fprintf(stderr, "bt: radio came up with intent off at boot - powering it down\n"); fflush(stderr);
         last_off = lv_tick_get() ? lv_tick_get() : 1;

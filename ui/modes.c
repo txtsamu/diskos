@@ -13,6 +13,7 @@
 #include "vbus.h"
 #include "fwcaps.h"
 #include "i18n.h"
+#include "now.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -111,7 +112,7 @@ static void mark_pending(int m){
 }
 
 static void on_switch_event(srcswitch_event_t ev){
-    if(ev == SRCSWITCH_EV_SETTLE_RESTART){ g_last_switch = lv_tick_get(); return; }
+    if(ev == SRCSWITCH_EV_SETTLE_RESTART){ g_last_switch = now_nonzero(lv_tick_get()); return; }
     modes_ui_refresh();
 }
 
@@ -176,8 +177,7 @@ int modes_busy_note(const char *msg){
         return 1;
     }
     snprintf(g_busy_msg, sizeof g_busy_msg, "%s", tr(msg));
-    g_busy_note_t = lv_tick_get();
-    if(!g_busy_note_t) g_busy_note_t = 1;
+    g_busy_note_t = now_nonzero(lv_tick_get());
     g_busy_note_state = srcswitch_status().state;
     if(g_busy_lbl && lv_obj_is_valid(g_busy_lbl))
         lv_label_set_text(g_busy_lbl, g_busy_msg);
@@ -194,10 +194,8 @@ static void busy_modal_sync(void){
     }
     int active = st.state != SRCSWITCH_STATE_IDLE || outroute_busy();
     if(!active){
-        if(!g_busy_hold_until && g_busy_note_t && lv_tick_elaps(g_busy_note_t) < 400){
-            g_busy_hold_until = lv_tick_get() + (st.failed ? 1200u : 500u);
-            if(!g_busy_hold_until) g_busy_hold_until = 1;
-        }
+        if(!g_busy_hold_until && g_busy_note_t && lv_tick_elaps(g_busy_note_t) < 400)
+            g_busy_hold_until = now_nonzero(lv_tick_get() + (st.failed ? 1200u : 500u));
         if(g_busy_hold_until && (int32_t)(lv_tick_get() - g_busy_hold_until) < 0){
             if(g_busy_lbl && lv_obj_is_valid(g_busy_lbl))
                 lv_label_set_text(g_busy_lbl, busy_status_text(st));
@@ -207,7 +205,7 @@ static void busy_modal_sync(void){
         modes_render();
         return;
     }
-    if(lv_tick_elaps(g_busy_t0) >= 35000){
+    if(lv_tick_elaps(g_busy_t0) >= 45000){
         busy_modal_close();
         modes_render();
         return;
@@ -276,7 +274,7 @@ static void busy_modal_open(int from, int m){
 
 static void start_mode_switch(int m){
     int from = shown_mode(session_source_mode());
-    g_last_switch = lv_tick_get();
+    g_last_switch = now_nonzero(lv_tick_get());
     g_busy_capture = 1;
     g_busy_msg[0] = 0;
     g_busy_note_t = 0;

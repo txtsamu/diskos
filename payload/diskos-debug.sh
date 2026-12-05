@@ -94,6 +94,7 @@ serial_alive() {
 serial_on() {
     [ -c "$SHELL_TTY" ] || { echo "no ttyGS0"; return 1; }
     if serial_alive; then echo on; return 0; fi
+    mkdir -p "$SELF" 2>/dev/null || { echo "err: cannot create $SELF"; return 1; }
     rm -f "$SERIALPID" 2>/dev/null
     setsid sh -c 'echo $$ > '"$SERIALPID"'; while true; do /bin/sh <'"$SHELL_TTY"' >'"$SHELL_TTY"' 2>&1; sleep 1; done' </dev/null >/dev/null 2>&1 &
     serial_alive || sleep 1

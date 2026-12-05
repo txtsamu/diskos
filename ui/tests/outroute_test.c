@@ -101,6 +101,7 @@ static void reset_log(void){ g_n = 0; }
 static void run(int ms){ for(int t = 0; t < ms; t += 100){ g_now += 100; outroute_tick(); } }
 static int idx(const char *frame, int from){ for(int i = from; i < g_n; i++) if(!strcmp(g_log[i], frame)) return i; return -1; }
 static int toasted(const char *s){ for(int i = 0; i < g_ntoast; i++) if(!strcmp(g_toast[i], s)) return 1; return 0; }
+static int toast_count(const char *s){ int n = 0; for(int i = 0; i < g_ntoast; i++) if(!strcmp(g_toast[i], s)) n++; return n; }
 static void expect_frames(const char *what, const char *const *want, int n){
     if(g_n != n){ fprintf(stderr, "%s: %d frames sent, want %d:", what, g_n, n); for(int i = 0; i < g_n; i++) fprintf(stderr, " %s", g_log[i]); fprintf(stderr, "\n"); assert(0); }
     for(int i = 0; i < n; i++)
@@ -551,6 +552,20 @@ static void usb_audio_restart_while_waiting(void){
     run(700); g_gen++; run(300);
     assert(toasted("Player restarted - try again") && !outroute_busy() && outroute_route() == OUT_INTERNAL);
 }
+static void usb_audio_unplug_gives_up_when_every_try_is_refused(void){
+    setup(); usb_card(1);
+    assert(outroute_pick(OUT_USB, OUTROUTE_MODE) == 0);
+    run(2500);
+    usb_card(0);
+    g_blocked = "SD card is not ready";
+    for(int t = 0; t < 20000; t += 100){ g_now += 100; outroute_tick(); }
+    assert(toast_count("USB DAC disconnected - internal DAC") == 1);
+    assert(toasted("Couldn't leave the USB DAC - pick the internal DAC in Settings"));
+    assert(outroute_route() == OUT_USB && !outroute_busy());
+    int quiet = g_ntoast;
+    for(int t = 0; t < 20000; t += 100){ g_now += 100; outroute_tick(); }
+    assert(g_ntoast == quiet);
+}
 static void usb_audio_unplug_gives_up_after_three_tries(void){
     setup(); usb_card(1);
     assert(outroute_pick(OUT_USB, OUTROUTE_MODE) == 0);
@@ -726,6 +741,7 @@ int main(void){
     S(usb_audio_on_another_card);
     S(usb_audio_restart_while_waiting);
     S(usb_audio_unplug_gives_up_after_three_tries);
+    S(usb_audio_unplug_gives_up_when_every_try_is_refused);
     S(adopt_watches_a_usb_route);
     S(usb_audio_timeout_forgets_the_saved_flag);
     S(usb_audio_restart_while_waiting_forgets_the_saved_flag);

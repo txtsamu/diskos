@@ -166,6 +166,20 @@ class EditTests(unittest.TestCase):
                 self.error(fs, 'E233')
                 self.assertEqual(fs.read_bytes(b'alias'), before)
 
+    def test_missing_or_mistyped_image_structure_is_a_coded_refusal(self):
+        for fs in self.backends():
+            with self.subTest(backend=type(fs).__name__, missing='bin/busybox'):
+                fs.unlink(b'bin/busybox')
+                self.error(fs, 'E233')
+        for fs in self.backends():
+            with self.subTest(backend=type(fs).__name__, missing='fiio_init.sh'):
+                fs.unlink(BOOT)
+                self.error(fs, 'E233')
+        for fs in self.backends():
+            with self.subTest(backend=type(fs).__name__, mistyped='etc/diskos-ota'):
+                fs.replace_file(b'etc/diskos-ota', b'not a directory')
+                self.error(fs, 'E233', cfg=CFG)
+
     def test_rm_exception_and_busybox_identity(self):
         for fs in self.backends():
             self.link(fs, b'bin/rm', b'bin/busybox', hard=True)

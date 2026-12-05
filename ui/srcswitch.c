@@ -47,6 +47,7 @@ static struct { tm_t tm; int mode; uint32_t t0; } g_pend;
 static int g_sd_target = -1;
 
 #define TX_SETTLE_MS      3200
+#define TX_DAC_SETTLE_MS  10000
 #define TX_FAST_SETTLE_MS 500
 #define TX_BT_SETTLE_MS   1800
 #define REAPPLY_MS        2000
@@ -228,6 +229,7 @@ static void tx_tick(void){
     if(!g_tx.active) return;
     if(switch_in_progress() || g_pend.tm.on) return;
     uint32_t dt = elapsed(g_tx.started_at);
+    uint32_t settle_ms = (g_tx.to == SRCSWITCH_MODE_USB_DAC || g_tx.to == SRCSWITCH_MODE_USB_STORAGE) ? TX_DAC_SETTLE_MS : TX_SETTLE_MS;
     int is_overlay = g_tx.to == SRCSWITCH_MODE_USB_DEBUG || g_tx.to == SRCSWITCH_MODE_USB_AUDIO;
     int is_detectable = g_tx.to == SRCSWITCH_MODE_LOCAL || g_tx.to == SRCSWITCH_MODE_USB_DAC || g_tx.to == SRCSWITCH_MODE_USB_STORAGE;
     int observed = g_tx.to;
@@ -238,8 +240,8 @@ static void tx_tick(void){
         if(E->detected_mode){
             observed = E->detected_mode();
             if(dt < TX_FAST_SETTLE_MS) return;
-            if(observed != g_tx.to && dt < TX_SETTLE_MS) return;
-        } else if(dt < TX_SETTLE_MS){
+            if(observed != g_tx.to && dt < settle_ms) return;
+        } else if(dt < settle_ms){
             return;
         }
     } else if(dt < TX_BT_SETTLE_MS){
@@ -248,6 +250,7 @@ static void tx_tick(void){
     g_tx.active = 0;
     g_tx.mode = observed;
     if(is_detectable && observed != g_tx.to){
+        session_set_source_mode(observed);
         g_tx.failed = 1;
         g_tx.reason = "Mode didn't switch";
         E->toast(g_tx.reason);
@@ -317,9 +320,17 @@ static int source_switch(int mode, int exit_done){
     if(g_leave.tm.on || g_pend.tm.on){ E->toast("Switching..."); return -1; }
     { const char *why = admit_check(ADMIT_OUTPUT_IDLE); if(why){ E->toast(why); return -1; } }
     if(mode < 0 || mode > SRCSWITCH_MODE_USB_AUDIO) return -1;
+    if(session_source_mode() == SRCSWITCH_MODE_USB_DAC && mode == SRCSWITCH_MODE_USB_DAC && !exit_done &&
+       E->dac_gadget_present && E->dac_gadget_present()){
+        if(dac_exit_begin(SRCSWITCH_MODE_USB_DAC) != 0) return -1;
+        if(E->dac_info_reset) E->dac_info_reset();
+        return 0;
+    }
     if(session_source_mode() == SRCSWITCH_MODE_USB_DAC && mode != SRCSWITCH_MODE_USB_DAC && !exit_done && E->host_attached()){
         if(cfg_get_int("dac_safe_exit", 1) == 0){ E->toast("Unplug the USB cable first"); return -1; }
-        return dac_exit_begin(mode);
+        if(dac_exit_begin(mode) != 0) return -1;
+        if(E->dac_info_reset) E->dac_info_reset();
+        return 0;
     }
     if(mode == SRCSWITCH_MODE_USB_DEBUG) return dbg_enter(exit_done);
     if(usbdbg_state() != USBDBG_OFF) return dbg_leave_begin(mode);
@@ -335,6 +346,7 @@ static int source_switch(int mode, int exit_done){
     if(was_playing && ipc_send_cmd(PLAYER_CMD_PLAYPAUSE) < 0){ E->toast("Player is busy - try again"); return -1; }
     if(session_source_mode() == SRCSWITCH_MODE_LOCAL && mode != SRCSWITCH_MODE_LOCAL){ player_view_t vs; ipc_get_view(&vs); if(vs.volume > 0) g_dac_carry_vol = vs.volume; }
     if(srcswitch_send_source(mode) < 0){ E->toast("Couldn't switch mode"); return -1; }
+    if((mode == SRCSWITCH_MODE_USB_DAC || session_source_mode() == SRCSWITCH_MODE_USB_DAC) && E->dac_info_reset) E->dac_info_reset();
     session_set_source_mode(mode);
     if(mode == SRCSWITCH_MODE_LOCAL){ fprintf(stderr, "mode: local playback on the internal DAC (0666 6)\n"); fflush(stderr); }
     if(mode == SRCSWITCH_MODE_USB_DAC){ g_dac_enter_t = now_ms(); g_dac_vol_due = g_dac_enter_t + 4500; if(!g_dac_vol_due) g_dac_vol_due = 1; }

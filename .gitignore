@@ -127,3 +127,5 @@ build/release/
 *.log
 *.tmp
 .DS_Store
+.claude/worktrees/
+claude-research/

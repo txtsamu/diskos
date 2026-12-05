@@ -16,6 +16,7 @@ struct srcswitch_env {
     int  (*external_power)(void);
     int  (*detected_mode)(void);
     void (*reapply_audio)(void);
+    void (*dac_info_reset)(void);
 };
 
 #define SRCSWITCH_MODE_LOCAL        0

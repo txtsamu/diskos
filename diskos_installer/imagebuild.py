@@ -188,16 +188,19 @@ def extract_stock_rootfs(fw_zip, out_squashfs, workdir, rep=None):
         rep.status("Unpacking firmware zip")
         for i, m in enumerate(infos):
             tgt = _safe_extract_member(zf, m, ex)
-            if m.is_dir():
-                os.makedirs(tgt, exist_ok=True)
-            else:
-                os.makedirs(os.path.dirname(tgt), exist_ok=True)
-                with zf.open(m) as src, open(tgt, "wb") as dst:
-                    while True:
-                        chunk = src.read(1 << 20)
-                        if not chunk:
-                            break
-                        dst.write(chunk)
+            try:
+                if m.is_dir():
+                    os.makedirs(tgt, exist_ok=True)
+                else:
+                    os.makedirs(os.path.dirname(tgt), exist_ok=True)
+                    with zf.open(m) as src, open(tgt, "wb") as dst:
+                        while True:
+                            chunk = src.read(1 << 20)
+                            if not chunk:
+                                break
+                            dst.write(chunk)
+            except (OSError, zipfile.BadZipFile, RuntimeError) as exc:
+                raise BuildError(f"could not unpack zip entry {m.filename!r}: {exc}", code="E202") from exc
             rep.progress(i + 1, len(infos))
 
     import glob
@@ -1153,7 +1156,7 @@ def edit_image(fs, ui_binary, variant, ota_cfg, rep=None):
         if variant == "dev":
             _edit_install(fs, bundle.data("S99usbserial"), b"etc/init.d/S99usbserial", 0o755)
         return patched, busybox_sha, ui_sha, ui_sz
-    except ValueError as exc:
+    except (ValueError, FileNotFoundError, NotADirectoryError, FileExistsError, IsADirectoryError) as exc:
         raise BuildError(f"refusing to edit crafted or corrupt rootfs: {exc}", code="E233") from exc
 
 

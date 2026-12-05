@@ -4,17 +4,21 @@
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 static int fails;
 #define CHECK(c, m) do{ if(!(c)){ printf("  FAIL: %s\n", m); fails++; } }while(0)
 
-static void udc(const char *name, const char *state){
+static void udc_bytes(const char *name, const char *bytes, size_t n){
     char p[300];
     snprintf(p, sizeof p, "%s/%s", VBUS_TEST_DIR, name);
     FILE *f = fopen(p, "w");
     assert(f);
-    if(state) fputs(state, f);
+    if(n) assert(fwrite(bytes, 1, n, f) == n);
     fclose(f);
+}
+static void udc(const char *name, const char *state){
+    udc_bytes(name, state, state ? strlen(state) : 0);
 }
 static void wipe(void){
     char c[400];
@@ -40,6 +44,14 @@ static void test_plain_charger(void){
     CHECK(vbus_plain_charger() == 0, "any state other than not attached is not plain");
     udc("b_state", "not attached\n");
     CHECK(vbus_plain_charger() == 1, "back to not attached");
+    udc("c_state", NULL);
+    CHECK(vbus_plain_charger() == 1, "an unreadable UDC state is not evidence of a host");
+    udc_bytes("c_state", "\0\n", 2);
+    CHECK(vbus_plain_charger() == 1, "a NUL-led UDC state reads as empty, not as a host");
+    udc("c_state", "not attached");
+    CHECK(vbus_plain_charger() == 1, "a state without a trailing newline still reads");
+    udc("c_state", "\n");
+    CHECK(vbus_plain_charger() == 0, "a blank UDC state is not 'not attached'");
 }
 
 int main(void){

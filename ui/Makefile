@@ -95,10 +95,21 @@ ttc_probe_size: ft_cross_build
 	  echo "FreeType delta: $$((with - base)) bytes"; \
 	  stat -c 'libfreetype.a: %s bytes' $(FT_OUT)/libfreetype.a
 
+PUNCT_EXCLUDE := $(APP)/font_% $(APP)/i18n_tables.c $(APP)/theme_presets.inc $(APP)/theme_fonts.h $(APP)/sqlite3% $(APP)/jsmn.h $(APP)/lv_conf.h $(APP)/md5.c
+PUNCT_SRCS := $(filter-out $(PUNCT_EXCLUDE),$(APP_SRCS) $(wildcard $(APP)/*.h))
 .PHONY: checkpunct
 checkpunct:
-	@if grep -rnP '[\x{2013}\x{2014}\x{2018}\x{2019}\x{201C}\x{201D}\x{2026}]' $(APP_SRCS) $(APP)/*.h; then \
+	@if grep -rnP '[\x{2013}\x{2014}\x{2018}\x{2019}\x{201C}\x{201D}\x{2026}]' $(PUNCT_SRCS); then \
 	  echo "checkpunct: FAIL (unsupported punctuation above)"; exit 1; else echo "checkpunct: clean"; fi
+
+SPDX_EXCLUDE := $(APP)/sqlite3% $(APP)/jsmn.h $(APP)/md5.c $(APP)/lv_conf.h $(APP)/font_% $(APP)/i18n_tables.c $(APP)/theme_fonts.h $(APP)/theme_presets.inc
+SPDX_SRCS := $(filter-out $(SPDX_EXCLUDE),$(wildcard $(APP)/*.c) $(wildcard $(APP)/*.h))
+.PHONY: check-spdx
+check-spdx:
+	@fail=0; for f in $(SPDX_SRCS); do \
+	  head -n 3 "$$f" | grep -q 'SPDX-License-Identifier:' || { echo "check-spdx: missing SPDX header: $$f"; fail=1; }; \
+	done; \
+	if [ $$fail -ne 0 ]; then echo "check-spdx: FAIL"; exit 1; else echo "check-spdx: clean"; fi
 
 $(APP)/sqlite3.o: $(APP)/sqlite3.c
 	$(CC) $(SQLITE_FLAGS) -c $< -o $@
@@ -107,5 +118,5 @@ $(APP)/sqlite3.o: $(APP)/sqlite3.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
 clean:
-	rm -f $(OBJS) $(OBJS:.o=.d) mq_ui mq_ui.debug mq_ui.manifest ipodos-ui diskos-bootprobe diskos-artdec
+	rm -f $(OBJS) $(OBJS:.o=.d) mq_ui mq_ui.debug mq_ui.manifest diskos-bootprobe diskos-artdec
 -include $(OBJS:.o=.d)

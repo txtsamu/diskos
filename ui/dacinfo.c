@@ -54,9 +54,21 @@ void dacinfo_format_rate(char *out, size_t n, int hz){
 
 const char *dacinfo_fmt_name(dac_fmt_t f){ return f == DAC_FMT_PCM ? "PCM" : f == DAC_FMT_DSD ? "DSD" : "-"; }
 
+dac_stream_t dacinfo_reconcile(dac_stream_t uev, int uev_seen, int alsa_hz){
+    if(alsa_hz <= 0) return (dac_stream_t){ 0, DAC_FMT_UNKNOWN };
+    if(uev_seen && uev.rate_hz > 0) return uev;
+    return (dac_stream_t){ alsa_hz, uev_seen ? uev.fmt : DAC_FMT_UNKNOWN };
+}
+
 static int g_sock = -1;
 static dac_stream_t g_uev;
 static int g_uev_seen;
+
+void dacinfo_reset(void){
+    g_uev.rate_hz = 0;
+    g_uev.fmt = DAC_FMT_UNKNOWN;
+    g_uev_seen = 0;
+}
 
 void dacinfo_init(void){
     if(g_sock >= 0) return;
@@ -76,7 +88,7 @@ static void drain(void){
         struct sockaddr_nl from; socklen_t fl = sizeof from;
         ssize_t n = recvfrom(g_sock, buf, sizeof buf, 0, (struct sockaddr *)&from, &fl);
         if(n < 0){
-            if(errno == ENOBUFS){ g_uev_seen = 0; g_uev.fmt = DAC_FMT_UNKNOWN; continue; }
+            if(errno == ENOBUFS){ g_uev.rate_hz = 0; g_uev_seen = 0; g_uev.fmt = DAC_FMT_UNKNOWN; continue; }
             break;
         }
         if(from.nl_pid != 0) continue;
@@ -105,7 +117,8 @@ static int alsa_rate(void){
 
 dac_stream_t dacinfo_get(void){
     drain();
-    dac_stream_t s = g_uev;
-    if(!g_uev_seen) s.rate_hz = alsa_rate();
+    int ahz = alsa_rate();
+    dac_stream_t s = dacinfo_reconcile(g_uev, g_uev_seen, ahz);
+    if(ahz <= 0){ g_uev.rate_hz = 0; g_uev.fmt = DAC_FMT_UNKNOWN; }
     return s;
 }

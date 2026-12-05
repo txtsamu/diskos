@@ -12,8 +12,11 @@ from unittest import mock
 from diskos_installer import bundle, imagebuild as ib
 from diskos_installer.buildfs import ArchiveFS, archive_extraction_fs
 from diskos_installer.pseudofs import Archive, MARK
-import test_image_edits as edits
-from test_image_edits import BOOT, CFG
+try:
+    from . import test_image_edits as edits
+except ImportError:
+    import test_image_edits as edits
+BOOT, CFG = edits.BOOT, edits.CFG
 
 
 class ValidationTests(unittest.TestCase):

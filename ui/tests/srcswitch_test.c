@@ -56,6 +56,7 @@ int cfg_set_int(const char *key, int v){
 
 static uint32_t g_now;
 static int g_mounted = 1, g_exported, g_attached, g_gadget, g_scan, g_power, g_host_confirmed, g_restarts;
+static int g_dac_info_resets;
 static const char *g_admit;
 static const char *g_blocked;
 static char g_toast[64][96]; static int g_ntoast;
@@ -78,10 +79,12 @@ static int env_seek(long ms){ (void)ms; return 0; }
 static int env_power(void){ return g_power; }
 static int env_detected(void){ return g_detected >= 0 ? g_detected : session_source_mode(); }
 static void env_reapply(void){ g_reapplied++; }
+static void env_dac_info_reset(void){ g_dac_info_resets++; }
 static const struct srcswitch_env env = {
     .now = env_now, .host_attached = env_attached, .dac_gadget_present = env_gadget,
     .playing = env_playing, .toast = env_toast, .set_volume = env_volume,
     .seek_to = env_seek, .external_power = env_power, .detected_mode = env_detected, .reapply_audio = env_reapply,
+    .dac_info_reset = env_dac_info_reset,
 };
 static const struct sd_env sd_env = {
     .now = env_now, .media_mounted = env_mounted, .exported_to_host = env_exported, .host_confirmed = env_host_confirmed,
@@ -145,7 +148,7 @@ static void setup(void){
     char d[160]; snprintf(d, sizeof d, "%s", OUT_USB_CARD);
     char *slash = strrchr(d, '/'); if(slash){ *slash = 0; mkdir(d, 0700); *slash = '/'; }
     mkdir(d, 0700); usb_card(0); unlink(SD_EXPORT_MARKER);
-    g_now = 1000; g_detected = -1; g_reapplied = 0;
+    g_now = 1000; g_detected = -1; g_reapplied = 0; g_dac_info_resets = 0;
     outroute_init(&renv); srcswitch_set_env(&env); sd_set_env(&sd_env); srcswitch_set_listener(on_event); usbdbg_set_env(&uenv);
     assert(sd_gate_poll(1) == SD_GATE_OPENED);
     srcswitch_init();
@@ -863,10 +866,50 @@ static void status_reports_the_transaction_and_the_landed_mode(void){
 static void status_reports_a_switch_that_did_not_land(void){
     setup(); g_detected = 0;
     assert(ui_set_source_mode(SRCSWITCH_MODE_USB_DAC) == 0);
-    run(3400);
+    run(10200);
     srcswitch_status_t st = srcswitch_status();
     assert(st.state == SRCSWITCH_STATE_IDLE && st.failed && st.mode == 0 && st.to == 1);
+    assert(session_source_mode() == 0);
     assert(toasted("Mode didn't switch"));
+}
+static void usb_dac_slow_bring_up_settles_within_the_budget(void){
+    setup(); g_detected = 0;
+    assert(ui_set_source_mode(SRCSWITCH_MODE_USB_DAC) == 0);
+    assert(g_dac_info_resets == 1);
+    run(5000);
+    assert(!toasted("Mode didn't switch") && srcswitch_status().state != SRCSWITCH_STATE_IDLE);
+    g_detected = 1;
+    run(600);
+    srcswitch_status_t st = srcswitch_status();
+    assert(st.state == SRCSWITCH_STATE_IDLE && !st.failed && st.mode == 1);
+    assert(!toasted("Mode didn't switch"));
+}
+static void usb_dac_timeout_reconciles_the_session_to_the_observed_mode(void){
+    setup(); g_detected = 0;
+    assert(ui_set_source_mode(SRCSWITCH_MODE_USB_DAC) == 0);
+    run(9900);
+    assert(session_source_mode() == 1 && !toasted("Mode didn't switch"));
+    run(300);
+    assert(session_source_mode() == 0 && toasted("Mode didn't switch"));
+    srcswitch_status_t st = srcswitch_status();
+    assert(st.state == SRCSWITCH_STATE_IDLE && st.failed && st.mode == 0 && st.to == 1);
+}
+static void reselecting_usb_dac_with_a_gadget_rebinds_it(void){
+    setup(); session_set_source_mode(1); g_attached = 1; g_gadget = 1; g_detected = 1;
+    assert(ui_set_source_mode(SRCSWITCH_MODE_USB_DAC) == 0);
+    const char *g0[] = { G0 };
+    expect_frames("re-select starts with 0642 0", g0, 1);
+    assert(g_dac_info_resets == 1);
+    assert(toasted("Leaving USB DAC... (up to 20 s)") && modes_source_switch_busy());
+    run(5000); assert(g_n == 1 && session_source_mode() == 1);
+    g_gadget = 0; run(100);
+    run(1300); assert(g_n == 1 && modes_source_switch_busy());
+    run(200);
+    const char *all[] = { G0, R6, G2, W1 };
+    expect_frames("then re-bind USB DAC", all, 4);
+    assert(session_source_mode() == 1 && !modes_source_switch_busy());
+    assert(g_dac_info_resets == 2 && !toasted("Mode didn't switch"));
+    assert(evented(SRCSWITCH_EV_SETTLE_RESTART) && !evented(SRCSWITCH_EV_ABANDONED));
 }
 static void status_reports_an_overlay_row_as_the_source_mode(void){
     setup();
@@ -947,6 +990,9 @@ int main(void){
     S(returning_to_local_reapplies_the_audio_settings);
     S(status_reports_the_transaction_and_the_landed_mode);
     S(status_reports_a_switch_that_did_not_land);
+    S(usb_dac_slow_bring_up_settles_within_the_budget);
+    S(usb_dac_timeout_reconciles_the_session_to_the_observed_mode);
+    S(reselecting_usb_dac_with_a_gadget_rebinds_it);
     S(status_reports_an_overlay_row_as_the_source_mode);
     puts("srcswitch_test: ok");
     return 0;

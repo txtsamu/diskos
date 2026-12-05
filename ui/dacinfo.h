@@ -21,6 +21,10 @@ const char *dacinfo_fmt_name(dac_fmt_t f);
 
 void dacinfo_init(void);
 
+void dacinfo_reset(void);
+
+dac_stream_t dacinfo_reconcile(dac_stream_t uev, int uev_seen, int alsa_hz);
+
 dac_stream_t dacinfo_get(void);
 
 #endif

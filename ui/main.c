@@ -40,6 +40,7 @@
 #include "usbhid.h"
 #include "session.h"
 #include "srcswitch.h"
+#include "dacinfo.h"
 #include "restart.h"
 #include "nowplay.h"
 #include "usbdbg.h"
@@ -371,6 +372,7 @@ static const struct srcswitch_env g_srcswitch_env = {
     .external_power = vbus_external_input,
     .detected_mode = ui_detect_source_mode,
     .reapply_audio = env_reapply_audio,
+    .dac_info_reset = dacinfo_reset,
 };
 static const struct sd_env g_sd_env = {
     .now = lv_tick_get, .media_mounted = card_mounted, .exported_to_host = card_exported_to_host,
@@ -727,7 +729,7 @@ static const struct playreq_env g_playreq_env = {
     .note_playback = system_ota_note_playback,
 };
 
-static int dacvol_env_usb_ready(void){ return outroute_usb_ready() && session_source_mode() == 0 && power_shutdown_phase() == PW_OFF; }
+static int dacvol_env_usb_ready(void){ return outroute_usb_ready() && session_source_mode() == SRCSWITCH_MODE_LOCAL && power_shutdown_phase() == PW_OFF; }
 static int dacvol_env_player_maxvol(int v){ return playerset_send_maxvol(v); }
 static void dacvol_env_maxvol_restore(void){ int mv = cfg_get_int("max_vol", -1); if(mv >= 10 && mv < VOL_MAX) playerset_send_maxvol(mv); }
 static int dacvol_env_keys_adjust_volume(void){
@@ -1392,6 +1394,11 @@ int main(int argc, char **argv){
             outroute_bt_forget();
             bt_notify_player_restart();
             ui_reapply_audio();
+            int det = ui_detect_source_mode();
+            if(session_source_mode() != SRCSWITCH_MODE_LOCAL && det != session_source_mode()){
+                session_set_source_mode(det);
+                dacinfo_reset();
+            }
         }
         admit_tick();
         if(bootstate_take_change()) nowplay_invalidate();

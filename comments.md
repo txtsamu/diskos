@@ -7293,6 +7293,13 @@ success - otherwise the caller would show "serial on" with no shell behind it. B
 (portable whole-second sleep) so it stays well under the UI's serial-on timeout.
 ~~~
 
+**L94** `serial_on() {`
+
+~~~text
+Creates $SELF (mkdir -p) before launching the supervisor: the supervisor's first act is to write its pid to
+$SERIALPID inside $SELF, so a missing state directory would kill it before serial_alive() could ever see it.
+~~~
+
 **L100** `if serial_alive; then kill "$(cat "$SERIALPID" 2>/dev/null)" 2>/dev/null; fi`
 
 ~~~text
@@ -16395,6 +16402,15 @@ the host stopped: the old verdict no longer applies
 the Player's log shows "PCM" and "UNKNOW"; the DSD spelling is not captured yet, so match its prefix
 ~~~
 
+**L57** `dac_stream_t dacinfo_reconcile(dac_stream_t uev, int uev_seen, int alsa_hz){`
+
+~~~text
+Pure decision (host-tested), no I/O: ALSA hw_params reporting no rate means the host closed the stream, so the whole
+verdict is dropped even if the uevents still remember one. A uevent with a rate wins. Otherwise use the ALSA rate,
+keeping the uevent's PCM/DSD only if one arrived. This recovers a missed Android uevent (rate still in hw_params) and
+clears stale state once ALSA closes.
+~~~
+
 **L57** `static int g_sock = -1;`
 
 ~~~text
@@ -16413,16 +16429,25 @@ what the uevents said
 at least one UAC uevent arrived since the UI started
 ~~~
 
+**L67** `void dacinfo_reset(void){`
+
+~~~text
+Drops the cached uevent verdict and the seen flag, so the next dacinfo_get() derives everything from ALSA again until
+a fresh uevent lands. srcswitch calls it on every source change to or from USB DAC, and main.c after a Player
+reconnect.
+~~~
+
 **L66** `sa.nl_family = AF_NETLINK; sa.nl_groups = 1;` *(trailing)*
 
 ~~~text
 group 1 = the kernel's own uevents
 ~~~
 
-**L79** `if(errno == ENOBUFS){ g_uev_seen = 0; g_uev.fmt = DAC_FMT_UNKNOWN; continue; }` *(trailing)*
+**L79** `if(errno == ENOBUFS){ g_uev.rate_hz = 0; g_uev_seen = 0; g_uev.fmt = DAC_FMT_UNKNOWN; continue; }` *(trailing)*
 
 ~~~text
-overflowed: the verdict may be stale
+overflowed: the verdict may be stale, so drop the rate, the format and the seen flag; the next reconcile falls back
+to ALSA until a fresh uevent arrives.
 ~~~
 
 **L80** `break;` *(trailing)*
@@ -26012,6 +26037,15 @@ saver's own motion) must NOT drop us to the 5ms 'busy' cap and spin the CPU at 2
 that was the real reason "screen off" wasn't saving power. Wake stays reliable because
 the raw evdev fd (drained every loop, above) holds a real finger-press in its kernel
 queue across the 200ms sleep; we no longer rely on catching an LVGL press-edge.
+~~~
+
+**L1391** `if(ipc_take_reconnected()){`
+
+~~~text
+A fresh Player connection may come back on another source than the UI believes. ui_detect_source_mode() is compared
+with session_source_mode(); when the UI is not on Local and they differ, the detected mode is adopted and dacinfo_reset
+drops the DAC stream cache. The same block repairs the rest of the restart (admission, book session, BT route, audio
+reapply).
 ~~~
 
 ## ui/md5.h
@@ -40989,6 +41023,14 @@ Output route: Internal DAC / SPDIF / USB Audio (USB Audio picker row normal on V
 the USB DAC card; its usbid node exists for USB audio cards only (UNVERIFIED on this kernel)
 ~~~
 
+**L50** `#define TX_DAC_SETTLE_MS  10000`
+
+~~~text
+The settle budget for a switch into USB DAC or USB Storage: 10 s instead of the usual TX_SETTLE_MS 3.2 s. On a cold
+boot the Player's mode thread takes ~7 s before the gadget even enumerates, so the shorter window declared failure
+while the switch was still working.
+~~~
+
 **L50** `#define OUT_USB_WAIT_MS   20000`
 
 ~~~text
@@ -41087,7 +41129,15 @@ pause -> quiet -> route path, but leave playback paused (like unplugging headpho
 into the jack. A refused switch (e.g. player busy) is retried on the next ticks. An ACCEPTED switch is only a timer
 (osw_tick): it can still abort (3 s deadline, track change, admit_check) and leave the route on USB, so the
 watcher stays until the route reads internal, and starts another attempt (no second toast) - at most USBGONE_TRIES
-accepted ones, then it gives up and says so rather than retry forever.
+attempts, accepted or refused, then it gives up and says so rather than retry forever.
+~~~
+
+**L290** `g_usbgone_tries++;`
+
+~~~text
+Counted before outroute_pick, so a refused attempt (player busy, a switch already in flight) consumes a try too. That
+bounds the watcher at USBGONE_TRIES attempts of either kind; a refusal no longer leaves it toasting forever. The count
+resets as soon as the DAC card is back.
 ~~~
 
 **L105** `if(out_usb_card_ok()){ g_usbgone_miss = 0; g_usbgone_tries = 0; return; }` *(trailing)*
@@ -41313,6 +41363,29 @@ the real switch began: its settle window starts here
 
 ~~~text
 it gave up or was refused (it toasted why)
+~~~
+
+**L253** `session_set_source_mode(observed);`
+
+~~~text
+Reconcile on settle timeout: when the window expires and the detected mode is not the one that was requested, the
+session adopts what the device is actually in before the failure toast. The UI never keeps showing a source it is
+not on.
+~~~
+
+**L323** `if(session_source_mode() == SRCSWITCH_MODE_USB_DAC && mode == SRCSWITCH_MODE_USB_DAC && !exit_done &&`
+
+~~~text
+Re-selecting USB DAC while it is already the source is not a no-op when the gadget is still present: it runs the
+ordered exit with the same mode (dac_exit_begin, 0642 0 first) so Android re-enumerates the gadget, then reports
+"Switching..." and returns.
+~~~
+
+**L349** `if((mode == SRCSWITCH_MODE_USB_DAC || session_source_mode() == SRCSWITCH_MODE_USB_DAC) && E->dac_info_reset) ...`
+
+~~~text
+dac_info_reset drops the cached UAC stream whenever the source moves to or from USB DAC, so a rate or PCM/DSD verdict
+from the previous host session never carries over. Also called on both the host-attached exit and the re-select path.
 ~~~
 
 **L322** `static uint32_t g_dac_enter_t;` *(trailing)*
@@ -54438,6 +54511,14 @@ Returns 1 if a button was handled (caller counts it as activity, never as a wake
 
 ~~~text
 Charger IC reads shared by the charging screen and the saved-USB-Audio boot restore. SGM41513 on i2c-2 at 0x1a, REG08 bits 7:5 = VBUS_STAT: 0 no input, 1..6 an external source feeds the Disc (1 is a USB host or the phone, as in the 0x34 reading), 7 the Disc itself is sourcing 5 V (OTG boost, 0xe0, seen in USB Audio with a DAC). vbus_present() is "any input including OTG" (the charging screen's test); vbus_external_input() excludes OTG, so a host-powered DAC does not count as a charger. -1 = unreadable. vbus_plain_charger() is 1 only while no UDC reports anything but "not attached", so a computer on the cable is not a plain charger. The bit meanings come from the earlier USB DAC exit notes, not from the datasheet.
+~~~
+
+**L38** `int vbus_plain_charger(void){`
+
+~~~text
+Fails safe toward "plain charger": a missing UDC glob, an unopenable state file, or an empty/NUL-led read all leave
+plain = 1. Only a non-empty state other than "not attached" sets plain = 0, so an unreadable UDC is never taken as
+evidence of a host. vbus_test pins each of these cases.
 ~~~
 
 ## ui/version.h
