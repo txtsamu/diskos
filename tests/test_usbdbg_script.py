@@ -129,6 +129,33 @@ class UsbDebugScriptTests(unittest.TestCase):
         r = self.sh('usb-off')
         self.assertEqual((r.returncode, r.stdout.strip()), (0, 'off'), r.stderr)
 
+    def test_serial_stop_fusers_only_serial_nodes(self):
+        text = SCRIPT.read_text()
+        begin = text.index('serial_stop() {')
+        block = text[begin:text.index('\n}\n', begin)]
+        self.assertIn('case "$SHELL_TTY" in', block)
+        for glob in ('/dev/ttyGS*', '/dev/ttyUSB*', '/dev/ttyACM*', '/dev/pts/*'):
+            self.assertIn(glob, block)
+
+    def test_usb_off_never_fusers_dev_null_and_spares_its_holders(self):
+        bin_no_fuser = self.root / 'bin_no_fuser'
+        bin_no_fuser.mkdir()
+        for name in SHIMS:
+            if name != 'fuser':
+                (bin_no_fuser / name).symlink_to(self.bin / name)
+        canary = subprocess.Popen(['sleep', '120'], stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            env = dict(self.env, PATH=f'{bin_no_fuser}:/usr/bin:/bin')
+            r = subprocess.run(['sh', str(SCRIPT), 'usb-off'], env=env,
+                               capture_output=True, text=True, timeout=60)
+            self.assertIsNone(canary.poll(), 'usb-off killed a process holding /dev/null')
+            self.assertEqual((r.returncode, r.stdout.strip()), (0, 'off'), r.stderr)
+        finally:
+            if canary.poll() is None:
+                canary.kill()
+            canary.wait(timeout=10)
+
     def test_stock_usb_dac_gadget_makes_usb_on_refuse_without_touching_it(self):
         stock = self.cfg / 'usb_gadget' / 'uac_demo'
         stock.mkdir(parents=True)

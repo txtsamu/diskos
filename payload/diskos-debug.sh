@@ -106,7 +106,9 @@ serial_on() {
 serial_stop() {
     if serial_alive; then kill "$(cat "$SERIALPID" 2>/dev/null)" 2>/dev/null; fi
     rm -f "$SERIALPID" 2>/dev/null
-    fuser -k "$SHELL_TTY" 2>/dev/null
+    case "$SHELL_TTY" in
+        /dev/ttyGS*|/dev/ttyUSB*|/dev/ttyACM*|/dev/ttyS*|/dev/pts/*) fuser -k "$SHELL_TTY" 2>/dev/null ;;
+    esac
 }
 
 serial_off() {
