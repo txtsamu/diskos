@@ -57,7 +57,7 @@ Not touched: vendored or third-party code (`ui/lvgl`, `ui/third_party`, `src/usb
 | [payload/S97diskos_install](#payloads97diskosinstall) | 196 |
 | [payload/S98diskos_sshkey](#payloads98diskossshkey) | 3 |
 | [payload/S99usbserial](#payloads99usbserial) | 2 |
-| [payload/diskos-debug.sh](#payloaddiskos-debugsh) | 91 |
+| [payload/diskos-debug.sh](#payloaddiskos-debugsh) | 92 |
 | [payload/diskos-rmguard](#payloaddiskos-rmguard) | 13 |
 | [payload/diskos-selected](#payloaddiskos-selected) | 17 |
 | [payload/diskos-verify.sh](#payloaddiskos-verifysh) | 41 |
@@ -133,7 +133,7 @@ Not touched: vendored or third-party code (`ui/lvgl`, `ui/third_party`, `src/usb
 | [ui/coverart.c](#uicoverartc) | 5 |
 | [ui/coverart_accent.c](#uicoverartaccentc) | 1 |
 | [ui/dac_ui.c](#uidacuic) | 5 |
-| [ui/dacinfo.c](#uidacinfoc) | 12 |
+| [ui/dacinfo.c](#uidacinfoc) | 14 |
 | [ui/dacinfo.h](#uidacinfoh) | 9 |
 | [ui/datetime.c](#uidatetimec) | 9 |
 | [ui/debug_ui.c](#uidebuguic) | 30 |
@@ -161,7 +161,7 @@ Not touched: vendored or third-party code (`ui/lvgl`, `ui/third_party`, `src/usb
 | [ui/library.c](#uilibraryc) | 144 |
 | [ui/lrc.h](#uilrch) | 43 |
 | [ui/lyrics.c](#uilyricsc) | 77 |
-| [ui/main.c](#uimainc) | 580 |
+| [ui/main.c](#uimainc) | 581 |
 | [ui/md5.h](#uimd5h) | 1 |
 | [ui/modes.c](#uimodesc) | 36 |
 | [ui/modes.h](#uimodesh) | 2 |
@@ -213,7 +213,7 @@ Not touched: vendored or third-party code (`ui/lvgl`, `ui/third_party`, `src/usb
 | [ui/settings.c](#uisettingsc) | 195 |
 | [ui/songinfo.c](#uisonginfoc) | 57 |
 | [ui/splash.c](#uisplashc) | 53 |
-| [ui/srcswitch.c](#uisrcswitchc) | 94 |
+| [ui/srcswitch.c](#uisrcswitchc) | 99 |
 | [ui/srcswitch.h](#uisrcswitchh) | 37 |
 | [ui/sysconfig.h](#uisysconfigh) | 6 |
 | [ui/system.c](#uisystemc) | 40 |
@@ -287,7 +287,7 @@ Not touched: vendored or third-party code (`ui/lvgl`, `ui/third_party`, `src/usb
 | [ui/usbdbg.h](#uiusbdbgh) | 2 |
 | [ui/usbhid.c](#uiusbhidc) | 10 |
 | [ui/usbhid.h](#uiusbhidh) | 1 |
-| [ui/vbus.c](#uivbusc) | 1 |
+| [ui/vbus.c](#uivbusc) | 2 |
 | [ui/version.h](#uiversionh) | 1 |
 | [ui/weather.c](#uiweatherc) | 65 |
 | [ui/wifi.c](#uiwific) | 166 |
@@ -16468,10 +16468,12 @@ only the kernel
 The gadget's sound card is "FIIOUAC2Gadget" (card1 on the device); look it up rather than assume the number.
 ~~~
 
-**L109** `if(!g_uev_seen) s.rate_hz = alsa_rate();` *(trailing)*
+**L120** `int ahz = alsa_rate();`
 
 ~~~text
-no uevent since the UI started: ALSA still knows the rate
+ALSA is read on every call, not only when no uevent was seen: a nonzero rate proves the gadget still has a stream, even
+after a missed uevent. When ALSA is closed, the cached rate and format are cleared too, so a host that stopped without a
+final uevent stop message does not leave "48 kHz PCM" on the screen.
 ~~~
 
 ## ui/dacinfo.h
@@ -16533,10 +16535,26 @@ Open the uevent socket (idempotent, non-blocking, failure is silent: the screen 
 startup so a stream that begins before the app is opened is not missed.
 ~~~
 
-**L24** `dac_stream_t dacinfo_get(void);`
+**L24** `void dacinfo_reset(void);`
 
 ~~~text
-Drain pending uevents and return the current stream.
+Forget the cached uevent stream and the seen flag, so the next dacinfo_get() derives everything from ALSA again until a
+fresh uevent lands. srcswitch calls it on entry to and exit from USB DAC, including the re-select rebind, and main.c after
+a Player reconnect.
+~~~
+
+**L26** `dac_stream_t dacinfo_reconcile(dac_stream_t uev, int uev_seen, int alsa_hz);`
+
+~~~text
+The pure merge rule between the uevent stream and ALSA (see dacinfo.c): ALSA closed wins over a stale uevent, a
+rate-bearing uevent wins over the ALSA rate, and ALSA alone supplies the rate when the uevent that announced the stream
+was missed.
+~~~
+
+**L28** `dac_stream_t dacinfo_get(void);`
+
+~~~text
+Drain pending uevents, read ALSA, and return the reconciled current stream.
 ~~~
 
 ## ui/datetime.c
