@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo=txtsamu/diskos
+
+usage() {
+    cat <<'USAGE'
+usage: tools/gh-diskos <command> [args]
+
+  repo                        print the tracker slug
+  list [gh issue list args]   open issues
+  view <n> [args]             one issue as JSON
+  create [args]               create an issue
+  comment <n> [args]          comment on an issue
+  edit <n> [args]             edit an issue
+  close <n> [args]            close an issue
+  label <args>                label operations
+  sync-labels                 create the roles in docs/agents/labels.json when missing
+  id <n>                      issue database id
+  sub <parent> <child>        link child as a sub-issue
+  block <child> <blocker>     mark child blocked by blocker
+  blockers <n>                count open blockers
+  pr <args>                   pull request operations
+USAGE
+}
+
+need() {
+    if [[ $# -lt 1 ]]; then usage >&2; exit 2; fi
+}
+
+cmd=${1:-}
+[[ $# -gt 0 ]] && shift || true
+
+case "$cmd" in
+    repo) echo "$repo" ;;
+    list) gh issue list -R "$repo" "$@" ;;
+    view) need "$@"; n=$1; shift; gh issue view "$n" -R "$repo" --json number,title,body,labels,comments "$@" ;;
+    create) gh issue create -R "$repo" "$@" ;;
+    comment) need "$@"; n=$1; shift; gh issue comment "$n" -R "$repo" "$@" ;;
+    edit) need "$@"; n=$1; shift; gh issue edit "$n" -R "$repo" "$@" ;;
+    close) need "$@"; n=$1; shift; gh issue close "$n" -R "$repo" "$@" ;;
+    label) gh label -R "$repo" "$@" ;;
+    sync-labels)
+        root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+        mapfile -t roles < <(python3 -c 'import json,sys; print("\n".join(json.load(open(sys.argv[1]))["roles"]))' "$root/docs/agents/labels.json")
+        for role in "${roles[@]}"; do
+            if ! gh label list -R "$repo" --json name --jq '.[].name' | grep -qx "$role"; then
+                gh label create "$role" -R "$repo"
+            fi
+        done
+        ;;
+    id) need "$@"; gh api "repos/$repo/issues/$1" --jq .id ;;
+    sub) need "$@"; parent=$1; child=$2; id=$(gh api "repos/$repo/issues/$child" --jq .id)
+         gh api --method POST "repos/$repo/issues/$parent/sub_issues" -F sub_issue_id="$id" ;;
+    block) need "$@"; child=$1; blocker=$2; id=$(gh api "repos/$repo/issues/$blocker" --jq .id)
+           gh api --method POST "repos/$repo/issues/$child/dependencies/blocked_by" -F issue_id="$id" ;;
+    blockers) need "$@"; gh api "repos/$repo/issues/$1" --jq .issue_dependencies_summary.blocked_by ;;
+    pr) gh pr -R "$repo" "$@" ;;
+    -h|--help|help) usage ;;
+    *) usage >&2; exit 2 ;;
+esac

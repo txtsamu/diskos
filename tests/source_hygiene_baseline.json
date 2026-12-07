@@ -1,0 +1,25 @@
+{
+ "build/build-windows-tools.sh": [
+  "A tool started from this MSYS shell would inherit the shell's mount table, so",
+  "Disable MSYS argument conversion: the /cygdrive arguments must arrive verbatim.",
+  "Package versions identify the exact compilers and runtime DLL inputs.",
+  "Publish the complete local result only after the build and probes succeeded.",
+  "Retain this digest outside the checkout and supply it to the enabled freeze.",
+  "The staged MSYS runtime is adjacent and has no etc/fstab. Use default drive paths.",
+  "launch the probes through cmd, a native parent, as the installer does.",
+  "usage() always exits 1 (src/usbboot/usbboot.c); require exactly that and its text."
+ ],
+ "build/build-windows.ps1": [
+  "Check the original collection before copying; never dereference a link.",
+  "Promote only sidecars already selected by the spec; keep runtime paths intact."
+ ],
+ "build/fetch-windows-sources.sh": [
+  "A fixed external temp root avoids a repository-local TMPDIR default.",
+  "Use the build host's system GnuPG installation, never PATH or a shell",
+  "function. Clear inherited environment and ignore all gpg.conf options."
+ ],
+ "build/stage-release.sh": [
+  "any PEM other than the required PUBLIC OTA root key, and any file holding private-key material",
+  "forbidden-path check on the final tree"
+ ]
+}
