@@ -1,6 +1,6 @@
 # Comments moved out of the source
 
-The source tree carries no comments (see `agents/AGENTS.md`, rule *No comments in source*). What the comments used to say is kept here, file by file, so the knowledge is not lost.
+The source tree carries no comments apart from the 15 legacy lines listed in `tests/source_hygiene_baseline.json`; `tests/source_hygiene.py` blocks new ones. What the comments used to say is kept here, file by file, so the knowledge is not lost.
 
 How to read an entry: **L<n>** is the line in the stripped file that the comment sat on or just above, followed by that line's code (trimmed) so the anchor survives later edits. A comment that trailed code on the same line is marked *(trailing)*.
 

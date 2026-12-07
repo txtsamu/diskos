@@ -15,8 +15,8 @@ Contributions are welcome. Follow these rules for device safety and licensing.
 4. **Keep the honest-limitations tone.** If something is blocked by hardware or a toolchain gap, say
    so plainly.
 5. **No comments in source.** Do not add code comments; explanations go in [`comments.md`](comments.md) or `docs/`.
-   SPDX/copyright headers, shebangs and tool directives (`noqa`, `NOLINT`, fall-through markers) stay. Details in
-   [`agents/AGENTS.md`](agents/AGENTS.md#no-comments-in-source).
+   SPDX/copyright headers, shebangs and tool directives (`noqa`, `NOLINT`, fall-through markers) stay.
+   `tests/source_hygiene.py` blocks new ones.
 
 ## Licensing and provenance
 
@@ -40,8 +40,8 @@ addresses, firmware zips, stock rootfs, or generated images.
 
 ## Development
 
-See [`agents/AGENTS.md`](agents/AGENTS.md) for hardware facts, the repo layout, and device-safety
-rules. Build the installer with `bash build/build.sh`.
+See [`docs/HARDWARE.md`](docs/HARDWARE.md) for hardware facts and [`RECOVERY.txt`](RECOVERY.txt)
+for device recovery. Build the installer with `bash build/build.sh`.
 
 For iterating on the on-device UI, see [`docs/DEV_WORKFLOW.md`](docs/DEV_WORKFLOW.md) (build, deploy over
 SSH, hot-reload, and the watchdog trap to avoid) and the helper scripts in [`tools/`](tools/) for

@@ -12,6 +12,7 @@ fi
 
 echo "checkpoint: fast checks"
 python3 -m unittest tests.test_source_hygiene tests.test_error_codes tests.test_agent_docs
+( cd tests && python3 -m unittest test_windows_flash )
 make -C ui check-theme
 
 if [[ -z $(git status --porcelain --untracked-files=no) ]]; then

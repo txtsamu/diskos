@@ -17,5 +17,8 @@ jobs:
           persist-credentials: false
       - name: Instruction and error-code checks
         run: python3 -m unittest tests.test_source_hygiene tests.test_error_codes tests.test_agent_docs
+      - name: Installer regression
+        working-directory: tests
+        run: python3 -m unittest test_windows_flash
       - name: Theme roles
         run: make -C ui check-theme
