@@ -151,9 +151,9 @@ if _os == "windows":
     ]
     # Preserve the landed notice texts byte for byte, including upstream Unicode.
     _license_files = """
-        0BSD-xz.txt Apache-2.0-OpenSSL.txt
+        0BSD-xz.txt Apache-2.0-mbedTLS.txt Apache-2.0-OpenSSL.txt
         BSD-2-Clause-lz4.txt BSD-3-Clause-pyusb.txt BSD-3-Clause-zstd.txt
-        BSL-1.0-dlg.txt CC-BY-4.0.txt CPython-3.12.10-Windows-LICENSE.txt
+        BSL-1.0-dlg.txt CC-BY-4.0.txt curl.txt CPython-3.12.10-Windows-LICENSE.txt
         CPython-3.12.10-Incorporated-Software.txt
         FTL-FreeType.txt Tk-8.6.15-license.terms.txt
         Tk-8.6.15-Incorporated-NOTICES.txt

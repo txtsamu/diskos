@@ -282,6 +282,10 @@ wifisup_test_DEFS := -D_GNU_SOURCE -DWIFISUP_PROC_ROOT='"$(TMPABS)/wifisup_test/
 
 TESTS := $(sort $(TESTS))
 
+BUILD_PATH := $(TMP)/build-path
+
+$(shell mkdir -p $(TMP); [ "$$(cat $(BUILD_PATH) 2>/dev/null)" = "$(TESTS_DIR)" ] || printf '%s\n' '$(TESTS_DIR)' > $(BUILD_PATH))
+
 sqlite3_host.o: ../sqlite3.c ../sqlite3.h
 	$(CC) -O1 -w -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -c ../sqlite3.c -o $@
 
@@ -290,7 +294,7 @@ $(TMP)/artdec_fake: artdec_fake.c coverart_synth.h
 	$(CC) -g -O1 -Wall -Wextra -o $@ artdec_fake.c
 
 define TEST_RULE
-$(1): $(sort $($(1)_SRCS)) $(sort $($(1)_DEPS)) $($(1)_OBJS)
+$(1): $(sort $($(1)_SRCS)) $(sort $($(1)_DEPS)) $($(1)_OBJS) $(BUILD_PATH)
 	$$(CC) $$(CFLAGS) $($(1)_FLAGS) $($(1)_DEFS) -I.. $(sort $($(1)_SRCS)) $($(1)_OBJS) $($(1)_LIBS) -o $$@
 endef
 $(foreach t,$(TESTS),$(eval $(call TEST_RULE,$(t))))
