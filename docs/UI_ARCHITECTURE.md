@@ -15,9 +15,9 @@ interface is a request, a status and one event:
 - The listener receives `SRCSWITCH_EV_CHANGED`, `SRCSWITCH_EV_SETTLE_RESTART` and `SRCSWITCH_EV_ABANDONED`.
 
 The picker in `modes.c` renders the status and no longer guesses the outcome with a settle timer. After the last
-deferred step and a 3.2 s settle, `srcswitch` checks the landed mode through `detected_mode` (the sysfs check in
-`main.c`) and reports `Mode didn't switch` once. The via Local policy and the ordered USB DAC exit are unchanged; see
-ADR-0001.
+deferred step and a settle (3.2 s, 10 s for USB DAC and USB Storage), `srcswitch` checks the landed mode through
+`detected_mode` (the sysfs check in `main.c`) and reports `Mode didn't switch` once. The via Local policy and the
+ordered USB DAC exit are unchanged; see ADR-0001. The USB DAC path itself is in [USB_DAC.md](USB_DAC.md).
 
 The Local sequence itself is `0666 6` (internal analog), `0642 0` (no gadget) and `0657 8` (Local Player work
 mode), so returning to Local Playback selects the Disc's own CS43131 DAC. The Player re-initialises that DAC on the
