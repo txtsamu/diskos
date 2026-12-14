@@ -3796,13 +3796,13 @@ NEVER truncate a larger image - a truncated file can still look flashable
 (hsqs magic + right size) yet be a corrupt, unbootable stock.
 ~~~
 
-**L152** `padded = image_path + ".restorepad"` *(trailing)*
+**L153** `padded = os.path.join(state.build_dir(), os.path.basename(image_path) + ".restorepad")` *(trailing)*
 
 ~~~text
-next to the saved backup (an existing state dir)
+in the scratch build dir, never inside the backup generation it was made from
 ~~~
 
-**L155** `f.truncate(imagebuild.IMG_SIZE)` *(trailing)*
+**L156** `f.truncate(imagebuild.IMG_SIZE)` *(trailing)*
 
 ~~~text
 zero-fills the tail to the partition size
