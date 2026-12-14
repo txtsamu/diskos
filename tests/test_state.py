@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from diskos_installer import state
+from diskos_installer import imagebuild, service, state
 
 
 class LoadTests(unittest.TestCase):
@@ -52,6 +52,57 @@ class LoadTests(unittest.TestCase):
     def test_a_damaged_state_does_not_claim_diskos_is_installed(self):
         self.write('null')
         self.assertFalse(state.load().get('installed'))
+
+
+class GenerationTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix='diskos-state-')
+        self.addCleanup(self.tmp.cleanup)
+        self.home = Path(self.tmp.name, 'state')
+        patcher = mock.patch.dict(os.environ, {'DISKOS_INSTALLER_HOME': str(self.home)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        state.state_dir()
+        self.image = Path(self.tmp.name, 'stock.bin')
+        self.image.write_bytes(b'hsqs' + bytes(range(8)))
+
+    def stage(self):
+        gen, _ = state.stage_stock_generation(str(self.image), {'main_os_ver': '240'})
+        return gen
+
+    def directory(self, gen):
+        return Path(state.generation_paths(gen)[0]).parent
+
+    def test_the_restore_pad_lands_in_scratch_not_in_the_backup_generation(self):
+        gen = self.stage()
+        state.promote_generation(gen)
+        padded = service._ensure_full_size(state.stock_paths()[0], mock.Mock())
+        self.assertEqual(os.path.getsize(padded), imagebuild.IMG_SIZE)
+        self.assertEqual(Path(padded).parent, self.home / 'build')
+        self.assertEqual(sorted(os.listdir(self.directory(gen))),
+                         ['stock.bin', 'stock.json', 'stock.sha256'])
+
+    def test_prune_reclaims_a_backup_that_was_repadded_for_restore(self):
+        old = self.stage()
+        state.promote_generation(old)
+        service._ensure_full_size(state.stock_paths()[0], mock.Mock())
+        keeper = self.stage()
+        state.promote_generation(keeper)
+        self.stage()
+        newest = self.stage()
+        self.assertEqual(state.prune_generations(newest), [old])
+        self.assertNotIn(old, state._gen_names())
+        self.assertFalse(self.directory(old).exists())
+
+    def test_a_stray_file_does_not_wedge_discard(self):
+        old = self.stage()
+        state.promote_generation(old)
+        newer = self.stage()
+        state.promote_generation(newer)
+        (self.directory(old) / 'stray.bin').write_bytes(b'x')
+        self.assertTrue(state.discard_generation(old))
+        self.assertFalse(self.directory(old).exists())
+        self.assertEqual(state._gen_names(), [newer])
 
 
 if __name__ == '__main__':

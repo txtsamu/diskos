@@ -281,18 +281,9 @@ def discard_generation(gen):
     """Remove a PENDING generation this installer created (never the current one)."""
     if gen == current_generation() or gen not in _gen_names():
         return False
-    for p in generation_paths(gen):
-        for q in (p, p + ".tmp"):
-            try:
-                os.unlink(q)
-            except FileNotFoundError:
-                pass
-    try:
-        os.rmdir(os.path.join(_stock_root(), gen))
-    except OSError:
-        return False
+    shutil.rmtree(os.path.join(_stock_root(), gen), ignore_errors=True)
     _fsync_dir(_stock_root())
-    return True
+    return not os.path.exists(os.path.join(_stock_root(), gen))
 
 
 def prune_generations(keep):

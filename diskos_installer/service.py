@@ -139,7 +139,8 @@ def _save_stock(stock_sq, rep):
 def _ensure_full_size(image_path, rep):
     """Repad a saved stock image that is SHORTER than IMG_SIZE up to IMG_SIZE with zero padding (the same
     convention _save_stock and validate_stock_rootfs use), so the 768-block writer covers the whole image.
-    Fixes old 580-block/76 MB backups that would otherwise fail the exact-size preflight (E121). A backup
+    Fixes old 580-block/76 MB backups that would otherwise fail the exact-size preflight (E121). The padded
+    copy lives in the scratch build dir, never inside the backup generation it was made from. A backup
     LARGER than IMG_SIZE is real corruption - reject rather than truncate (truncation could hide it)."""
     sz = os.path.getsize(image_path)
     if sz == imagebuild.IMG_SIZE:
@@ -149,7 +150,7 @@ def _ensure_full_size(image_path, rep):
             f"saved stock image is {sz} bytes > {imagebuild.IMG_SIZE} - refusing (truncating it could "
             "hide a corrupt image)", code="E142",
             action="delete the saved image and rebuild it from FiiO's firmware .zip")
-    padded = image_path + ".restorepad"
+    padded = os.path.join(state.build_dir(), os.path.basename(image_path) + ".restorepad")
     imagebuild._copyfile(image_path, padded)
     with open(padded, "r+b") as f:
         f.truncate(imagebuild.IMG_SIZE)
